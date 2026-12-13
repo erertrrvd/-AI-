@@ -71,7 +71,27 @@ CREATE TABLE IF NOT EXISTS replay_frames (
 );
 
 CREATE INDEX IF NOT EXISTS idx_replay_frames_ts ON replay_frames(ts DESC);
+
+CREATE TABLE IF NOT EXISTS ledger_meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS session_counters (
+    conversation_id TEXT PRIMARY KEY,
+    turn_id TEXT NOT NULL DEFAULT '',
+    binding_id TEXT NOT NULL DEFAULT '',
+    model TEXT NOT NULL DEFAULT '',
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+    cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+    last_sequence INTEGER NOT NULL DEFAULT -1,
+    updated_at REAL NOT NULL
+);
 """
+
+LEDGER_ALGO_VERSION = "2"
 
 
 def _local_day_key(ts: float | None = None) -> str:
@@ -94,8 +114,26 @@ class NexusLedger:
         self._conn.execute("PRAGMA journal_mode = WAL")
         self._conn.execute("PRAGMA synchronous = NORMAL")
         self._conn.executescript(SCHEMA_SQL)
+        self._migrate_algo_if_needed()
         self._conn.commit()
         self._last_replay_ts: float = 0.0
+
+    def _migrate_algo_if_needed(self) -> None:
+        """从旧版按 turn 累加升级到 v2 跨 turn 累计去重算法时，重置游标与明细以便精准重算。"""
+        row = self._conn.execute(
+            "SELECT value FROM ledger_meta WHERE key = 'algo_version'"
+        ).fetchone()
+        if row and row["value"] == LEDGER_ALGO_VERSION:
+            return
+        with self._conn:
+            self._conn.execute("DELETE FROM usage_deltas")
+            self._conn.execute("DELETE FROM source_cursors")
+            self._conn.execute("DELETE FROM turn_counters")
+            self._conn.execute("DELETE FROM session_counters")
+            self._conn.execute(
+                "INSERT OR REPLACE INTO ledger_meta(key, value) VALUES ('algo_version', ?)",
+                (LEDGER_ALGO_VERSION,),
+            )
 
     def close(self) -> None:
         try:
@@ -115,7 +153,12 @@ class NexusLedger:
         events: list[dict[str, Any]],
         session_meta: dict[str, dict[str, Any]],
     ) -> list[dict[str, Any]]:
-        """将新采集的 usage_updated 事件安全核算为增量并持久化，返回本次确认的新增增量。"""
+        """将新采集的 usage_updated 事件安全核算为增量并持久化，返回本次确认的新增增量。
+
+        同时兼容两种主流上报协议：
+        - 会话/连接级单调累计（如 Codex 同 binding_id 跨 turn 单调递增）：增量 = cur - prev；
+        - 轮次级独立上报（如 Antigravity 每轮结束后上报本轮用量、新轮归零）：换 turn 且数值回落时按新轮独立增量计入。
+        """
         if not events:
             return []
 
@@ -140,14 +183,28 @@ class NexusLedger:
                 cur_cr = max(0, int(ev.get("cache_read_tokens", 0)))
                 cur_cw = max(0, int(ev.get("cache_write_tokens", 0)))
 
+                # 全零心跳仅推进游标，不覆盖水位
+                if (cur_in + cur_out + cur_cr + cur_cw) == 0:
+                    self._conn.execute(
+                        """
+                        INSERT INTO source_cursors(conversation_id, last_sequence, updated_at)
+                        VALUES (?, ?, ?)
+                        ON CONFLICT(conversation_id) DO UPDATE SET
+                            last_sequence = MAX(source_cursors.last_sequence, excluded.last_sequence),
+                            updated_at = excluded.updated_at
+                        """,
+                        (cid, seq, now),
+                    )
+                    continue
+
                 prev = self._conn.execute(
                     """
-                    SELECT binding_id, input_tokens, output_tokens,
+                    SELECT turn_id, binding_id, input_tokens, output_tokens,
                            cache_read_tokens, cache_write_tokens, last_sequence
-                    FROM turn_counters
-                    WHERE conversation_id = ? AND turn_id = ?
+                    FROM session_counters
+                    WHERE conversation_id = ?
                     """,
-                    (cid, turn_id),
+                    (cid,),
                 ).fetchone()
 
                 anomaly: str | None = None
@@ -161,42 +218,53 @@ class NexusLedger:
                     prev_out = int(prev["output_tokens"])
                     prev_cr = int(prev["cache_read_tokens"])
                     prev_cw = int(prev["cache_write_tokens"])
-
-                    # 检测同一 turn 内的计数回退，防止重复记账
+                    same_turn = (turn_id == (prev["turn_id"] or ""))
+                    same_binding = (
+                        not binding_id
+                        or not prev["binding_id"]
+                        or binding_id == prev["binding_id"]
+                    )
                     regressed = (
                         cur_in < prev_in
                         or cur_out < prev_out
                         or cur_cr < prev_cr
                         or cur_cw < prev_cw
                     )
-                    if regressed and binding_id and prev["binding_id"] and binding_id != prev["binding_id"]:
-                        # 发生 Agent 重绑定，按新计数重新起算
+
+                    if not same_binding:
+                        # 发生 Agent 重绑定，按新连接周期起算
                         d_in, d_out, d_cr, d_cw = cur_in, cur_out, cur_cr, cur_cw
                         anomaly = "rebinding_reset"
                         should_update_counter = True
-                    elif regressed:
-                        # 异常回退：暂不覆盖高水位基线，避免下次恢复时重复统计
-                        d_in = d_out = d_cr = d_cw = 0
-                        anomaly = "counter_regression"
-                        should_update_counter = False
-                    else:
+                    elif not regressed:
+                        # 同连接内单调不减（无论是否跨 turn）：统一只取差分，彻底杜绝跨 turn 重复累加
                         d_in = cur_in - prev_in
                         d_out = cur_out - prev_out
                         d_cr = cur_cr - prev_cr
                         d_cw = cur_cw - prev_cw
                         should_update_counter = True
+                    elif not same_turn:
+                        # 换了新 turn 且计数比上轮更小：属于按 turn 归零独立上报（如 Antigravity）
+                        d_in, d_out, d_cr, d_cw = cur_in, cur_out, cur_cr, cur_cw
+                        should_update_counter = True
+                    else:
+                        # 同一 turn 内异常回退：不记增量，也不拉低高水位基线
+                        d_in = d_out = d_cr = d_cw = 0
+                        anomaly = "counter_regression"
+                        should_update_counter = False
 
                 total_delta = d_in + d_out + d_cr + d_cw
 
                 if should_update_counter:
                     self._conn.execute(
                         """
-                        INSERT INTO turn_counters(
+                        INSERT INTO session_counters(
                             conversation_id, turn_id, binding_id, model,
                             input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
                             last_sequence, updated_at
                         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        ON CONFLICT(conversation_id, turn_id) DO UPDATE SET
+                        ON CONFLICT(conversation_id) DO UPDATE SET
+                            turn_id = excluded.turn_id,
                             binding_id = excluded.binding_id,
                             model = excluded.model,
                             input_tokens = excluded.input_tokens,

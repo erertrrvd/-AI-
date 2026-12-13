@@ -322,6 +322,31 @@ class TestNexusCore(unittest.TestCase):
         self.assertEqual(redact_text("敏感标题", privacy_mode=True), "已隐藏（隐私模式）")
         self.assertIn("[已脱敏]", redact_text("token Bearer eyJhbGciOiJIUzI1NiJ9.abc"))
 
+    def test_cross_turn_cumulative_not_double_counted(self) -> None:
+        """验证 Codex 同 binding 跨 turn 累计值只记差分，且 Antigravity 按 turn 归零独立上报不丢账。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = NexusLedger(Path(tmp) / "ledger.sqlite3")
+            try:
+                now = time.time()
+                meta = {
+                    "c-codex": {"agent_id": "codex", "model": "gpt-6.3-astra", "project_name": "P1"},
+                    "c-ag": {"agent_id": "antigravity", "model": "gemini-4-neon", "project_name": "P1"},
+                }
+                events = [
+                    # Codex: turn1 累计 1000，turn2 跨 turn 累计到 1350（真实增量应为 350，总计 1350）
+                    {"conversation_id": "c-codex", "sequence": 1, "turn_id": "t1", "binding_id": "b1", "created_at": now, "model": "gpt-6.3-astra", "input_tokens": 200, "output_tokens": 50, "cache_read_tokens": 750, "cache_write_tokens": 0},
+                    {"conversation_id": "c-codex", "sequence": 2, "turn_id": "t2", "binding_id": "b1", "created_at": now, "model": "gpt-6.3-astra", "input_tokens": 250, "output_tokens": 100, "cache_read_tokens": 1000, "cache_write_tokens": 0},
+                    # Antigravity: turn1 报 500，中间全零心跳，turn2 归零后报独立 300（总计 800）
+                    {"conversation_id": "c-ag", "sequence": 1, "turn_id": "a1", "binding_id": "ba1", "created_at": now, "model": "gemini-4-neon", "input_tokens": 0, "output_tokens": 100, "cache_read_tokens": 400, "cache_write_tokens": 0},
+                    {"conversation_id": "c-ag", "sequence": 2, "turn_id": "a2", "binding_id": "ba1", "created_at": now, "model": "gemini-4-neon", "input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0, "cache_write_tokens": 0},
+                    {"conversation_id": "c-ag", "sequence": 3, "turn_id": "a2", "binding_id": "ba1", "created_at": now, "model": "gemini-4-neon", "input_tokens": 0, "output_tokens": 50, "cache_read_tokens": 250, "cache_write_tokens": 0},
+                ]
+                ledger.ingest_usage_events(events, meta)
+                tot = ledger.get_range_totals()
+                self.assertEqual(tot["total"], 1350 + 800)
+            finally:
+                ledger.close()
+
 
 if __name__ == "__main__":
     unittest.main()

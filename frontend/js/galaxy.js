@@ -339,12 +339,19 @@ function drawPlanet3D(c, px, py, radius, node, time, isSelected) {
   c.restore();
 }
 
+// 加载真实 NASA 国际空间站高清透明实拍图（iss056e201248）
+const STATION_IMG = new Image();
+let stationImgReady = false;
+STATION_IMG.onload = () => {
+  stationImgReady = true;
+};
+STATION_IMG.src = "/styles/station_real.png";
+
 /**
- * 《流浪地球2》领航员国际空间站（Navigator ISS）硬科幻 3D 立体渲染：
- * - 长轴重型模块化核心舱 + 顶部高增益深空通讯碟 + 红色航空障碍频闪灯
- * - 外层主重力环：3D 上下文容量全息状态槽（CTX%）
- * - 内层对转副环：3D 缓存占比能量槽（Cache / Total）
- * - 6 组重型双梁交叉轮辐桁架 + 对称散热/太阳翼 + 尾部重型核聚变推进尾焰
+ * 真实 NASA 国际空间站实拍图 + 3D 半透明全息双环遥测仪：
+ * - 本体：真实 NASA 高清空间站实拍（随 3D 轨道产生真实远近透视与缓慢姿态微倾）
+ * - 外圈全息环：上下文占用率（CTX%，青绿 <70% / 琥珀金 >=70% / 炽红 >=90%）
+ * - 内圈全息环：缓存命中占比（Cache / Total，冰蓝弧线）
  */
 function drawStation3D(c, vp, worldPos, unitSize, peak, time, width, height, cacheRatio = null) {
   const center = project3D(vp, worldPos[0], worldPos[1], worldPos[2], width, height);
@@ -359,331 +366,78 @@ function drawStation3D(c, vp, worldPos, unitSize, peak, time, width, height, cac
       ? "#ffc462"
       : "#68f4df";
 
-  // 整体缓慢姿态倾角（让重力环与中轴呈经典太空纪录片 3/4 俯视角）
-  const baseYaw = time * 0.12 + worldPos[0] * 0.25;
-  const basePitch = 0.58;
-  const cy = cos(baseYaw), sy = sin(baseYaw);
-  const cp = cos(basePitch), sp = sin(basePitch);
-
-  const projLocal = (lx, ly, lz) => {
-    const rx = lx * cy - lz * sy;
-    const rz = lx * sy + lz * cy;
-    const ry = ly * cp - rz * sp;
-    const rz2 = ly * sp + rz * cp;
-    return project3D(
-      vp,
-      worldPos[0] + rx * unitSize,
-      worldPos[1] + ry * unitSize,
-      worldPos[2] + rz2 * unitSize,
-      width,
-      height
-    );
-  };
-
-  // 将绕中轴（Z 轴）自转的环形构件投影到屏幕
-  const projRingPt = (radius, angle, zOffset) =>
-    projLocal(cos(angle) * radius, sin(angle) * radius, zOffset);
+  const pxScale = clamp(center.scale * unitSize, 10, 56);
+  const drawW = pxScale * 2.55;
+  const drawH = drawW * (358 / 640);
+  const roll = -0.18 + 0.14 * sin(time * 0.35 + worldPos[0] * 0.5);
 
   c.save();
-  const pxScale = clamp(center.scale * unitSize, 6, 48);
+  c.translate(center.x, center.y);
 
-  // 1) 柔和环境光晕
-  drawGlow(c, center.x, center.y, pxScale * 1.9, statusColor + "26");
+  // 1) 柔和状态外晕
+  drawGlow(c, 0, 0, pxScale * 1.45, statusColor + "28");
 
-  // 2) 尾部重型核聚变多喷口推进发动机组 + 冰蓝电离等离子尾焰
-  const engHub = projLocal(0, 0, -1.78);
-  const flameTip = projLocal(0, 0, -2.55 - 0.18 * sin(time * 9.0 + worldPos[2]));
-  if (engHub && flameTip) {
-    // 主聚变尾焰柔和脉冲光锥
-    const fGrad = c.createLinearGradient(engHub.x, engHub.y, flameTip.x, flameTip.y);
-    fGrad.addColorStop(0, "rgba(185, 240, 255, 0.92)");
-    fGrad.addColorStop(0.45, "rgba(76, 178, 255, 0.48)");
-    fGrad.addColorStop(1, "rgba(40, 110, 255, 0)");
-    c.strokeStyle = fGrad;
-    c.lineWidth = max(2.2, pxScale * 0.26);
-    c.lineCap = "round";
-    c.beginPath();
-    c.moveTo(engHub.x, engHub.y);
-    c.lineTo(flameTip.x, flameTip.y);
-    c.stroke();
-
-    // 4 具外围矢量姿态喷口微焰
-    for (let k = 0; k < 4; k++) {
-      const a = (k / 4) * TAU + PI * 0.25;
-      const noz = projRingPt(0.32, a, -1.72);
-      const tip = projRingPt(0.34, a, -2.15 - 0.08 * sin(time * 11 + k));
-      if (noz && tip) {
-        c.strokeStyle = "rgba(130, 215, 255, 0.65)";
-        c.lineWidth = max(1.0, pxScale * 0.09);
-        c.beginPath();
-        c.moveTo(noz.x, noz.y);
-        c.lineTo(tip.x, tip.y);
-        c.stroke();
-      }
-    }
-  }
-
-  // 3) 轴向对称重型热辐射散热翼与太阳翼阵列（安装于后段中轴）
-  for (const side of [-1, 1]) {
-    const p1 = projLocal(side * 0.36, 0.0, -1.52);
-    const p2 = projLocal(side * 1.95, 0.0, -1.52);
-    const p3 = projLocal(side * 1.95, 0.0, -0.82);
-    const p4 = projLocal(side * 0.36, 0.0, -0.82);
-    if (p1 && p2 && p3 && p4) {
-      const wGrad = c.createLinearGradient(p1.x, p1.y, p3.x, p3.y);
-      wGrad.addColorStop(0, "rgba(128, 174, 232, 0.78)");
-      wGrad.addColorStop(0.5, "rgba(22, 46, 86, 0.88)");
-      wGrad.addColorStop(1, "rgba(12, 24, 48, 0.90)");
-      c.fillStyle = wGrad;
-      c.beginPath();
-      c.moveTo(p1.x, p1.y);
-      c.lineTo(p2.x, p2.y);
-      c.lineTo(p3.x, p3.y);
-      c.lineTo(p4.x, p4.y);
-      c.closePath();
-      c.fill();
-      c.strokeStyle = "rgba(176, 204, 240, 0.55)";
-      c.lineWidth = max(0.65, pxScale * 0.04);
-      c.stroke();
-
-      // 金属主纵梁
-      const b1 = projLocal(side * 0.22, 0, -1.17);
-      const b2 = projLocal(side * 1.98, 0, -1.17);
-      if (b1 && b2) {
-        c.strokeStyle = "rgba(218, 186, 134, 0.85)";
-        c.lineWidth = max(0.9, pxScale * 0.06);
-        c.beginPath();
-        c.moveTo(b1.x, b1.y);
-        c.lineTo(b2.x, b2.y);
-        c.stroke();
-      }
-    }
-  }
-
-  // 4) 6 组重型网格双梁轮辐桁架（连接中轴枢纽与主离心重力环）
-  const ringSpin = time * 0.42;
-  const mainR = 1.32;
-  const subR = 0.78;
-  const ringZ = 0.24;
-  for (let s = 0; s < 6; s++) {
-    const a = ringSpin + (s / 6) * TAU;
-    const aL = a - 0.065;
-    const aR = a + 0.065;
-    const hubA = projRingPt(0.18, a, ringZ + 0.08);
-    const hubB = projRingPt(0.18, a, ringZ - 0.08);
-    const rimL = projRingPt(mainR - 0.08, aL, ringZ);
-    const rimR = projRingPt(mainR - 0.08, aR, ringZ);
-    if (hubA && hubB && rimL && rimR) {
-      c.strokeStyle = "rgba(164, 184, 212, 0.62)";
-      c.lineWidth = max(0.75, pxScale * 0.045);
-      c.beginPath();
-      c.moveTo(hubA.x, hubA.y);
-      c.lineTo(rimL.x, rimL.y);
-      c.moveTo(hubB.x, hubB.y);
-      c.lineTo(rimR.x, rimR.y);
-      // 桁架中段交叉支撑
-      const midL = projRingPt(mainR * 0.56, aL, ringZ);
-      const midR = projRingPt(mainR * 0.56, aR, ringZ);
-      if (midL && midR) {
-        c.moveTo(midL.x, midL.y);
-        c.lineTo(midR.x, midR.y);
-      }
-      c.stroke();
-    }
-  }
-
-  // 5) 内层反向对转辅助离心环（精密工业双环特征 + 缓存占比能量槽）
-  const innerSegs = 28;
-  const innerSpin = -time * 0.58;
+  // 2) 外圈全息轨道环（上下文占用率 CTX%）
+  const ringR = pxScale * 1.18;
   c.beginPath();
-  let iStarted = false;
-  for (let i = 0; i <= innerSegs; i++) {
-    const pt = projRingPt(subR, innerSpin + (i / innerSegs) * TAU, -0.26);
-    if (!pt) continue;
-    if (!iStarted) {
-      c.moveTo(pt.x, pt.y);
-      iStarted = true;
-    } else {
-      c.lineTo(pt.x, pt.y);
-    }
-  }
-  c.strokeStyle = "rgba(148, 174, 208, 0.45)";
-  c.lineWidth = max(1.4, pxScale * 0.11);
+  c.arc(0, 0, ringR, 0, TAU);
+  c.strokeStyle = "rgba(156, 194, 232, 0.20)";
+  c.lineWidth = max(1.4, pxScale * 0.065);
   c.stroke();
 
-  if (cacheRatio != null && cacheRatio > 0.01) {
-    const cSegs = max(2, Math.round(clamp(cacheRatio, 0, 1) * innerSegs));
-    c.beginPath();
-    let cStarted = false;
-    for (let i = 0; i <= cSegs; i++) {
-      const pt = projRingPt(subR, -PI * 0.5 + (i / innerSegs) * TAU, -0.26);
-      if (!pt) continue;
-      if (!cStarted) {
-        c.moveTo(pt.x, pt.y);
-        cStarted = true;
-      } else {
-        c.lineTo(pt.x, pt.y);
-      }
-    }
-    c.strokeStyle = "#62d6ff";
-    c.lineWidth = max(1.6, pxScale * 0.12);
-    c.shadowBlur = 8;
-    c.shadowColor = "#62d6ff";
-    c.stroke();
-    c.shadowBlur = 0;
-  }
-
-  // 6) 领航员标志性外层巨型主重力环（厚重工业双层装甲 + 暖白舷窗灯带 + 3D 上下文容量能量槽）
-  const segs = 36;
-  const outerPts = [];
-  const innerPts = [];
-  for (let i = 0; i <= segs; i++) {
-    const a = ringSpin + (i / segs) * TAU;
-    outerPts.push(projRingPt(mainR + 0.08, a, ringZ));
-    innerPts.push(projRingPt(mainR - 0.08, a, ringZ));
-  }
-
-  // 主环重金属底壳
-  c.beginPath();
-  let oStarted = false;
-  for (const pt of outerPts) {
-    if (!pt) continue;
-    if (!oStarted) {
-      c.moveTo(pt.x, pt.y);
-      oStarted = true;
-    } else {
-      c.lineTo(pt.x, pt.y);
-    }
-  }
-  c.strokeStyle = "rgba(202, 218, 238, 0.72)";
-  c.lineWidth = max(2.4, pxScale * 0.19);
-  c.stroke();
-
-  // 内缘深色装甲阴影线，增强立体厚度
-  c.beginPath();
-  let inStarted = false;
-  for (const pt of innerPts) {
-    if (!pt) continue;
-    if (!inStarted) {
-      c.moveTo(pt.x, pt.y);
-      inStarted = true;
-    } else {
-      c.lineTo(pt.x, pt.y);
-    }
-  }
-  c.strokeStyle = "rgba(18, 30, 52, 0.85)";
-  c.lineWidth = max(1.2, pxScale * 0.09);
-  c.stroke();
-
-  // 居住环分段舷窗暖白灯点（模拟领航员空间站数万名宇航员生活区灯火）
-  c.fillStyle = "rgba(255, 232, 184, 0.78)";
-  for (let i = 0; i < segs; i += 2) {
-    const pt = projRingPt(mainR, ringSpin + (i / segs) * TAU, ringZ + 0.02);
-    if (pt) {
-      c.fillRect(pt.x - 0.8, pt.y - 0.8, 1.6, 1.6);
-    }
-  }
-
-  // 上下文占用率 3D 弧形能量状态槽（精准沿主重力环外缘点亮）
   if (peak && peak.ratio > 0.005) {
-    const fillSegs = max(2, Math.round(clamp(peak.ratio, 0, 1) * segs));
     c.beginPath();
-    let fStarted = false;
-    for (let i = 0; i <= fillSegs; i++) {
-      const a = -PI * 0.5 + (i / segs) * TAU;
-      const pt = projRingPt(mainR + 0.15, a, ringZ);
-      if (!pt) continue;
-      if (!fStarted) {
-        c.moveTo(pt.x, pt.y);
-        fStarted = true;
-      } else {
-        c.lineTo(pt.x, pt.y);
-      }
-    }
+    c.arc(0, 0, ringR, -PI * 0.5, -PI * 0.5 + TAU * clamp(peak.ratio, 0, 1));
     c.strokeStyle = statusColor;
-    c.lineWidth = max(2.2, pxScale * 0.14);
-    c.shadowBlur = 11;
+    c.lineWidth = max(2.0, pxScale * 0.09);
+    c.shadowBlur = 10;
     c.shadowColor = statusColor;
     c.stroke();
     c.shadowBlur = 0;
   }
 
-  // 7) 中心长轴重型模块化核心舱（对接枢纽 + 节段装甲 + 顶部高增益通讯碟 + 频闪航标）
-  const spineTail = projLocal(0, 0, -1.75);
-  const spineMid = projLocal(0, 0, 0.24);
-  const spineNose = projLocal(0, 0, 1.55);
-  const dishTip = projLocal(0, 0, 2.05);
-
-  if (spineTail && spineNose) {
-    const sGrad = c.createLinearGradient(spineTail.x, spineTail.y, spineNose.x, spineNose.y);
-    sGrad.addColorStop(0, "#4e5d75");
-    sGrad.addColorStop(0.45, "#e6f0ff");
-    sGrad.addColorStop(0.75, "#9bb0cc");
-    sGrad.addColorStop(1, "#f2f7ff");
-    c.strokeStyle = sGrad;
-    c.lineWidth = max(2.8, pxScale * 0.25);
-    c.lineCap = "butt";
+  // 3) 内圈全息轨道环（缓存占比 Cache / Total）
+  if (cacheRatio != null && cacheRatio > 0.01) {
+    const innerR = ringR * 0.84;
     c.beginPath();
-    c.moveTo(spineTail.x, spineTail.y);
-    c.lineTo(spineNose.x, spineNose.y);
+    c.arc(0, 0, innerR, -PI * 0.5, -PI * 0.5 + TAU * clamp(cacheRatio, 0, 1));
+    c.strokeStyle = "rgba(98, 214, 255, 0.85)";
+    c.lineWidth = max(1.3, pxScale * 0.06);
     c.stroke();
-
-    // 节段金色对接法兰环
-    for (const zf of [-1.4, -0.65, 0.24, 0.95, 1.38]) {
-      const fp = projLocal(0, 0, zf);
-      if (fp) {
-        c.fillStyle = "#dfb572";
-        c.beginPath();
-        c.arc(fp.x, fp.y, max(1.6, pxScale * 0.14), 0, TAU);
-        c.fill();
-      }
-    }
   }
 
-  // 顶部深空高增益通讯天线塔 + 频闪信标灯
-  if (spineNose && dishTip) {
-    c.strokeStyle = "rgba(216, 232, 255, 0.85)";
-    c.lineWidth = max(1.0, pxScale * 0.07);
-    c.beginPath();
-    c.moveTo(spineNose.x, spineNose.y);
-    c.lineTo(dishTip.x, dishTip.y);
-    c.stroke();
-
-    // 航空障碍红/状态频闪信标
-    const strobe = sin(time * 5.2 + worldPos[0]) > 0.35 ? 1.0 : 0.25;
-    c.fillStyle = peak && peak.ratio >= 0.9 ? "#ff5247" : statusColor;
-    c.globalAlpha = strobe;
-    c.beginPath();
-    c.arc(dishTip.x, dishTip.y, max(1.8, pxScale * 0.11), 0, TAU);
-    c.fill();
-    c.globalAlpha = 1;
+  // 4) 真实 NASA 高清空间站实拍本体
+  c.rotate(roll);
+  if (stationImgReady) {
+    c.drawImage(STATION_IMG, -drawW * 0.5, -drawH * 0.5, drawW, drawH);
+  } else {
+    c.fillStyle = "#d8e8ff";
+    c.fillRect(-drawW * 0.3, -2, drawW * 0.6, 4);
   }
 
-  // 中央对接枢纽核点
-  if (spineMid) {
-    c.fillStyle = "#081224";
-    c.beginPath();
-    c.arc(spineMid.x, spineMid.y, max(2.2, pxScale * 0.18), 0, TAU);
-    c.fill();
-    c.fillStyle = statusColor;
-    c.beginPath();
-    c.arc(spineMid.x, spineMid.y, max(1.3, pxScale * 0.10), 0, TAU);
-    c.fill();
-  }
+  // 5) 顶部微小频闪航行信标
+  const strobe = sin(time * 4.8 + worldPos[0]) > 0.3 ? 0.95 : 0.25;
+  c.fillStyle = statusColor;
+  c.globalAlpha = strobe;
+  c.beginPath();
+  c.arc(0, -drawH * 0.18, max(1.6, pxScale * 0.075), 0, TAU);
+  c.fill();
+  c.globalAlpha = 1;
 
   c.restore();
-  return { x: center.x, y: center.y, r: clamp(pxScale * 1.65, 18, 52), depth: center.w };
+  return { x: center.x, y: center.y, r: clamp(ringR + 4, 18, 56), depth: center.w };
 }
 
 // ==================== 主舞台类 Galaxy ====================
 
 export class Galaxy {
-  constructor(canvas, overlay, { onSelectNode }) {
+  constructor(canvas, overlay, { onSelectNode, onSelectProject }) {
     this.canvas = canvas;
     this.overlay = overlay;
     this.ctx = overlay.getContext("2d");
     this.stage = document.querySelector(".center-stage-hud");
     this.onSelectNode = onSelectNode;
+    this.onSelectProject = onSelectProject;
 
     this.nodes = [];
     this.edges = [];
@@ -948,6 +702,7 @@ export class Galaxy {
     this.targetYaw = 0.18;
     this.targetPitch = 0.36;
     this.targetDist = 19.5;
+    this.onSelectProject?.(null, null);
   }
 
   focusProject(projectKey) {
@@ -960,6 +715,7 @@ export class Galaxy {
     this.targetCenter = [...item.pos];
     this.targetDist = item.isMain ? 13.5 : 10.2;
     this.targetPitch = 0.44;
+    this.onSelectProject?.(projectKey, item.p.name);
   }
 
   focusNode(id) {

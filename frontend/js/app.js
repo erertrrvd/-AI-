@@ -39,6 +39,8 @@ const appState = {
   realState: null,
   currentState: null,
   selectedNodeId: null,
+  selectedProjectKey: null,
+  selectedProjectName: null,
   usageRange: "today", // today | last_hour | last_7d | all_snapshots
   rightTab: "models", // models | vendors
   chartMode: "burn", // burn | daily
@@ -56,7 +58,24 @@ const appState = {
 const audio = new NexusAudio();
 const scene = new Galaxy($("dragon-gl"), $("overlay-2d"), {
   onSelectNode: (node) => openDetailDrawer(node.id),
+  onSelectProject: (projKey, projName) => {
+    appState.selectedProjectKey = projKey || null;
+    appState.selectedProjectName = projName || null;
+    if (appState.currentState) {
+      renderLeftPanel(appState.currentState);
+      renderRightPanel(appState.currentState);
+      renderEventStream(appState.currentState);
+    }
+  },
 });
+
+function getScopedNodes(state) {
+  const all = state.nodes || [];
+  if (!appState.selectedProjectKey) return all;
+  return all.filter(
+    (n) => (n.project_key || n.project_id || n.project_name || "unknown") === appState.selectedProjectKey
+  );
+}
 
 // ==================== 顶部时间与状态更新 ====================
 
@@ -143,9 +162,35 @@ function renderAll(state) {
 // ==================== 左侧：会话星图 ====================
 
 function renderLeftPanel(state) {
-  const nodes = state.nodes || [];
-  const groups = state.agent_groups || [];
-  $("agent-summary-sub").textContent = `${nodes.length} 个会话`;
+  const nodes = getScopedNodes(state);
+  const subTxt = appState.selectedProjectName
+    ? `${appState.selectedProjectName} · ${nodes.length} 个会话`
+    : `${nodes.length} 个会话`;
+  $("agent-summary-sub").textContent = subTxt;
+
+  // 若选中了星系，仅按当前星系内的会话重新聚合 Agent 分组
+  let groups = state.agent_groups || [];
+  if (appState.selectedProjectKey) {
+    const gMap = new Map();
+    for (const n of nodes) {
+      let g = gMap.get(n.agent_id);
+      if (!g) {
+        g = {
+          agent_id: n.agent_id,
+          label: n.agent_label,
+          color: n.color,
+          active_count: 0,
+          total_count: 0,
+        };
+        gMap.set(n.agent_id, g);
+      }
+      g.total_count++;
+      if (["working", "collaborating", "waiting_permission", "blocked"].includes(n.live_state)) {
+        g.active_count++;
+      }
+    }
+    groups = [...gMap.values()];
+  }
 
   const groupBar = $("agent-groups-bar");
   groupBar.replaceChildren();
@@ -224,24 +269,72 @@ const RANGE_LABELS = {
 
 function renderRightPanel(state) {
   const usage = state.usage || {};
-  const bucket = usage[appState.usageRange] || usage.today || {};
   const burn = usage.burn || {};
 
-  $("hero-range-label").textContent = RANGE_LABELS[appState.usageRange] || "Token 消耗";
-  $("hero-token-total").textContent = formatNumber(bucket.total || 0);
-  $("hero-60s-delta").textContent = `+${formatCompact(burn.last_60s_total || 0)}`;
-  $("hero-burn-rate").textContent = formatRate(burn.rate_10s || burn.rate_60s || 0);
-
-  const costVal =
+  // 选中特定星系时，右侧 Token 账本自动聚焦展示该星系内会话的真实汇总统计
+  let bucket = usage[appState.usageRange] || usage.today || {};
+  let ctxPeak = usage.context_peak || {};
+  let models = usage.models || [];
+  let costVal =
     appState.usageRange === "all_snapshots"
       ? usage.estimated_all_cost
       : appState.usageRange === "today"
       ? usage.estimated_today_cost
       : null;
+
+  if (appState.selectedProjectKey) {
+    const scoped = getScopedNodes(state);
+    let inp = 0, outp = 0, cr = 0, cw = 0, tot = 0, estSum = 0;
+    let hasEst = false;
+    let bestCtx = null;
+    const mMap = new Map();
+    for (const n of scoped) {
+      const tk = n.tokens || {};
+      inp += tk.input || 0;
+      outp += tk.output || 0;
+      cr += tk.cache_read || 0;
+      cw += tk.cache_write || 0;
+      tot += tk.total || 0;
+      const cVal = n.cost?.reported ?? n.cost?.estimated;
+      if (cVal != null) {
+        estSum += Number(cVal);
+        hasEst = true;
+      }
+      if (n.context?.ratio != null && (!bestCtx || n.context.ratio > bestCtx.ratio)) {
+        bestCtx = {
+          used: n.context.used,
+          max: n.context.max,
+          ratio: n.context.ratio,
+          label: `${n.agent_label} · ${n.model}`,
+        };
+      }
+      const mk = n.model || "unknown";
+      let me = mMap.get(mk);
+      if (!me) {
+        me = { model: mk, color: n.color, total: 0, estimated_cost: 0, has_price: false };
+        mMap.set(mk, me);
+      }
+      me.total += tk.total || 0;
+      if (cVal != null) {
+        me.estimated_cost += Number(cVal);
+        me.has_price = true;
+      }
+    }
+    bucket = { input: inp, output: outp, cache_read: cr, cache_write: cw, total: tot };
+    ctxPeak = bestCtx || { ratio: null, label: "当前星系暂无上下文上报" };
+    models = [...mMap.values()].sort((a, b) => b.total - a.total);
+    costVal = hasEst ? estSum : null;
+    $("hero-range-label").textContent = `${appState.selectedProjectName || "当前星系"} · 会话累计 Token`;
+  } else {
+    $("hero-range-label").textContent = RANGE_LABELS[appState.usageRange] || "Token 消耗";
+  }
+
+  $("hero-token-total").textContent = formatNumber(bucket.total || 0);
+  $("hero-60s-delta").textContent = `+${formatCompact(burn.last_60s_total || 0)}`;
+  $("hero-burn-rate").textContent = formatRate(burn.rate_10s || burn.rate_60s || 0);
   $("hero-cost-badge").textContent = costVal != null ? `估算 ${formatCost(costVal, usage.currency)}` : "估算按模型单价";
 
   // 四层同心能量环
-  const ctxPeak = usage.context_peak || {};
   const cacheSum = (bucket.cache_read || 0) + (bucket.cache_write || 0);
   drawEnergyRings($("energy-ring-canvas"), {
     contextRatio: ctxPeak.ratio,
@@ -288,8 +381,7 @@ function renderRightPanel(state) {
       list.append(item);
     }
   } else {
-    $("right-list-note").textContent = "按 Dimo 会话快照口径";
-    const models = usage.models || [];
+    $("right-list-note").textContent = appState.selectedProjectKey ? "当前星系会话快照" : "按 Dimo 会话快照口径";
     if (models.length === 0) {
       list.append(el("div", "panel-sub", "暂无模型消耗统计"));
       return;
@@ -320,8 +412,14 @@ function renderRightPanel(state) {
 // ==================== 底部左侧：协作事件流 ====================
 
 function renderEventStream(state) {
-  const feed = state.events || [];
-  $("event-count-sub").textContent = `最近 ${feed.length} 条`;
+  let feed = state.events || [];
+  if (appState.selectedProjectKey) {
+    const allowedIds = new Set(getScopedNodes(state).map((n) => n.id));
+    feed = feed.filter((ev) => !ev.node_id || allowedIds.has(ev.node_id));
+  }
+  $("event-count-sub").textContent = appState.selectedProjectName
+    ? `${appState.selectedProjectName} · ${feed.length} 条`
+    : `最近 ${feed.length} 条`;
   const container = $("event-stream");
   container.replaceChildren();
   if (feed.length === 0) {
