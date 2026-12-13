@@ -1293,3 +1293,23 @@ body.clean #deep-field{opacity:.52}
   color: rgba(164, 214, 255, 0.45);
   font-size: 12px;
 }
+
+/* 沉浸观影模式（按 H）自动淡入 2.39:1 IMAX 电影宽银幕黑边 */
+body::before,
+body::after {
+  content: "";
+  position: fixed;
+  left: 0;
+  right: 0;
+  height: 0;
+  background: #000000;
+  z-index: 25;
+  pointer-events: none;
+  transition: height 0.55s cubic-bezier(0.22, 1, 0.36, 1);
+}
+body::before { top: 0; }
+body::after { bottom: 0; }
+body.clean::before,
+body.clean::after {
+  height: 4.5vh;
+}

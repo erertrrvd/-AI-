@@ -36,6 +36,30 @@ const byId = (id) => document.getElementById(id);
 const fmt = (n) => Number(n || 0).toLocaleString("en-US");
 const shortText = (v, l) => (v.length > l ? v.slice(0, l - 1) + "…" : v);
 
+function hexToRgb01(hex, fallback = [0.7, 0.82, 0.96]) {
+  if (!hex || typeof hex !== "string") return fallback;
+  const m = hex.trim().match(/^#?([0-9a-f]{6})$/i);
+  if (!m) return fallback;
+  const v = parseInt(m[1], 16);
+  return [((v >> 16) & 255) / 255, ((v >> 8) & 255) / 255, (v & 255) / 255];
+}
+
+// 统一太阳主光源方向（用于 IMAX 变形太阳炫光 + GPU 行星光照 + 土星环精确本影）
+const CINEMA_SUN_DIR = [-0.68, 0.34, 0.65];
+
+// 3D 前景微尘（近轨巨物压迫感与电影空气感）
+const ORBITAL_DUST = (() => {
+  const rand = makeRand(20442075);
+  return Array.from({ length: 42 }, () => ({
+    x: (rand() - 0.5) * 26,
+    y: (rand() - 0.5) * 14,
+    z: (rand() - 0.5) * 22,
+    speed: 0.15 + rand() * 0.35,
+    size: 0.8 + rand() * 1.6,
+    phase: rand() * TAU,
+  }));
+})();
+
 // 真实天文观测影像元数据
 const PLATES = [
   ["heic0506a", "M51 · 涡状星系", "NASA, ESA, S. Beckwith (STScI) & Hubble Heritage Team"],
@@ -547,13 +571,64 @@ function drawStation3D(c, vp, worldPos, unitSize, peak, time, width, height, cac
     c.stroke();
   }
 
-  // 真实 NASA 国际空间站实拍本体
+  // 真实 NASA 国际空间站实拍本体 + 《流浪地球2》领航员/方舟双离心重力环（近距显现）
   c.rotate(roll);
+  if (pxScale >= 13) {
+    // 3D 倾斜双离心重力环（领航员空间站 / 永恒号 Endurance 风格旋转舱环）
+    const rotA = time * 0.55 + worldPos[0];
+    const ringRx = pxScale * 0.92;
+    const ringRy = pxScale * 0.34;
+    c.save();
+    c.strokeStyle = "rgba(218, 232, 248, 0.48)";
+    c.lineWidth = max(1.1, pxScale * 0.065);
+    c.beginPath();
+    c.ellipse(0, 0, ringRx, ringRy, 0.28, 0, TAU);
+    c.stroke();
+
+    // 离心环桁架辐条与舱段微光窗
+    const spokes = 6;
+    c.strokeStyle = "rgba(182, 208, 236, 0.28)";
+    c.lineWidth = max(0.7, pxScale * 0.025);
+    for (let s = 0; s < spokes; s++) {
+      const a = rotA + (s / spokes) * TAU;
+      const sx = cos(a) * ringRx;
+      const sy = sin(a) * ringRy;
+      const rx = sx * cos(0.28) - sy * sin(0.28);
+      const ry = sx * sin(0.28) + sy * cos(0.28);
+      c.beginPath();
+      c.moveTo(0, 0);
+      c.lineTo(rx, ry);
+      c.stroke();
+
+      // 舱段舷窗暖白微光
+      c.fillStyle = s % 2 === 0 ? "rgba(255, 224, 168, 0.82)" : "rgba(150, 225, 255, 0.78)";
+      c.beginPath();
+      c.arc(rx, ry, max(1.0, pxScale * 0.045), 0, TAU);
+      c.fill();
+    }
+    c.restore();
+  }
+
   if (stationImgReady) {
     c.drawImage(STATION_IMG, -drawW * 0.5, -drawH * 0.5, drawW, drawH);
   } else {
     c.fillStyle = "#d8e8ff";
     c.fillRect(-drawW * 0.3, -1.5, drawW * 0.6, 3);
+  }
+
+  // 姿态控制 RCS 冰晶微推喷流（周期性极细白雾喷射）
+  const rcs = sin(time * 2.7 + worldPos[2] * 1.9);
+  if (pxScale >= 12 && rcs > 0.72) {
+    const pLen = (rcs - 0.72) * pxScale * 2.2;
+    const gJet = c.createLinearGradient(drawW * 0.32, 0, drawW * 0.32 + pLen, -pLen * 0.45);
+    gJet.addColorStop(0, "rgba(220, 244, 255, 0.72)");
+    gJet.addColorStop(1, "rgba(160, 218, 255, 0)");
+    c.strokeStyle = gJet;
+    c.lineWidth = max(1.0, pxScale * 0.05);
+    c.beginPath();
+    c.moveTo(drawW * 0.32, 0);
+    c.lineTo(drawW * 0.32 + pLen, -pLen * 0.45);
+    c.stroke();
   }
 
   // 微弱航行频闪信标
@@ -567,6 +642,83 @@ function drawStation3D(c, vp, worldPos, unitSize, peak, time, width, height, cac
 
   c.restore();
   return { x: center.x, y: center.y, r: clamp(ringR + 4, 14, 44), depth: center.w };
+}
+
+/**
+ * 《流浪地球2》宏伟 3D 太空电梯（从主星球赤道直插同步轨道端站 + 往返发光轿厢 + 碳纳米管缆索）
+ */
+function drawSpaceElevator3D(c, vp, planetRadius, time, seed, W, H, activeBoost = 1.0) {
+  const spin = time * 0.055 + seed;
+  // 固定在星球赤道偏北纬度，随星球同步自转
+  const lat = 0.22;
+  const lon = spin + 0.55;
+  const dir = [cos(lat) * cos(lon), sin(lat), cos(lat) * sin(lon)];
+
+  const baseW = [dir[0] * planetRadius * 0.99, dir[1] * planetRadius * 0.99, dir[2] * planetRadius * 0.99];
+  const apexR = planetRadius * 2.18;
+  const apexW = [dir[0] * apexR, dir[1] * apexR, dir[2] * apexR];
+
+  const baseSc = project3D(vp, baseW[0], baseW[1], baseW[2], W, H);
+  const apexSc = project3D(vp, apexW[0], apexW[1], apexW[2], W, H);
+  const centerSc = project3D(vp, 0, 0, 0, W, H);
+  if (!baseSc || !apexSc || !centerSc) return;
+  // 若基座在星球背面深处则跳过主体缆索
+  if (baseSc.w > centerSc.w + planetRadius * 0.35) return;
+
+  c.save();
+  // 1) 碳纳米管超高张力主缆索（基座受大气层电离泛青白，高空渐细入深空）
+  const cableGrad = c.createLinearGradient(baseSc.x, baseSc.y, apexSc.x, apexSc.y);
+  cableGrad.addColorStop(0, "rgba(128, 224, 255, 0.92)");
+  cableGrad.addColorStop(0.28, "rgba(180, 228, 255, 0.58)");
+  cableGrad.addColorStop(1, "rgba(216, 232, 255, 0.32)");
+  c.strokeStyle = cableGrad;
+  c.lineWidth = 1.25;
+  c.beginPath();
+  c.moveTo(baseSc.x, baseSc.y);
+  c.lineTo(apexSc.x, apexSc.y);
+  c.stroke();
+
+  // 基座大气穿云电离耀斑
+  drawGlow(c, baseSc.x, baseSc.y, 13, "rgba(96, 212, 255, 0.65)");
+
+  // 2) 3 部往返穿梭的发光太空电梯轿厢（沿缆索攀升与降落）
+  for (let k = 0; k < 3; k++) {
+    const raw = (time * (0.09 + 0.04 * activeBoost) + k / 3) % 1;
+    const u = k % 2 === 0 ? raw : 1 - raw;
+    const r = planetRadius * (1.02 + u * 1.12);
+    const carSc = project3D(vp, dir[0] * r, dir[1] * r, dir[2] * r, W, H);
+    if (!carSc || carSc.z > 1) continue;
+    const isUp = k % 2 === 0;
+    drawGlow(c, carSc.x, carSc.y, 9, isUp ? "rgba(98, 228, 255, 0.85)" : "rgba(255, 198, 112, 0.82)");
+    c.fillStyle = isUp ? "#e4faff" : "#fff1d0";
+    c.beginPath();
+    c.arc(carSc.x, carSc.y, 2.0, 0, TAU);
+    c.fill();
+  }
+
+  // 3) 同步轨道巨型端站（方舟锚点平台）
+  const apexSz = clamp(apexSc.scale * 0.14, 4.5, 13);
+  c.translate(apexSc.x, apexSc.y);
+  c.strokeStyle = "rgba(210, 232, 255, 0.78)";
+  c.lineWidth = 1.2;
+  c.beginPath();
+  c.moveTo(-apexSz * 1.5, 0);
+  c.lineTo(apexSz * 1.5, 0);
+  c.moveTo(0, -apexSz * 0.75);
+  c.lineTo(0, apexSz * 0.75);
+  c.stroke();
+  c.fillStyle = "#e8f4ff";
+  c.beginPath();
+  c.arc(0, 0, max(1.8, apexSz * 0.28), 0, TAU);
+  c.fill();
+  const blink = sin(time * 5.0) > 0.35;
+  if (blink) {
+    c.fillStyle = "#ff6a5e";
+    c.beginPath();
+    c.arc(apexSz * 1.4, 0, 1.5, 0, TAU);
+    c.fill();
+  }
+  c.restore();
 }
 
 /** 绘制紧凑清晰的四维遥测微卡（上下文 / 缓存 / 消耗 / 花费） */
@@ -1085,9 +1237,13 @@ export class Galaxy {
 
   _buildCamera(width, height) {
     const aspect = width / max(1, height);
-    const breathPitch = this.camPitch + (this.spin ? 0.022 * sin(this.orbit * 0.9) : 0);
+    // 虫洞跃迁与 Token 激波脉冲触发细微 IMAX 镜头冲击微震
+    const shakeAmp = this.warp * 0.016 + this.pulseAmp * 0.004;
+    const shakeYaw = shakeAmp * sin(this.t * 47.0);
+    const shakePitch = shakeAmp * cos(this.t * 39.0);
+    const breathPitch = this.camPitch + shakePitch + (this.spin ? 0.022 * sin(this.orbit * 0.9) : 0);
     const cp = cos(breathPitch), sp = sin(breathPitch);
-    const cy = cos(this.camYaw), sy = sin(this.camYaw);
+    const cy = cos(this.camYaw + shakeYaw), sy = sin(this.camYaw + shakeYaw);
 
     const eye = [
       this.camTarget[0] + cp * sy * this.camDist,
@@ -1151,8 +1307,17 @@ export class Galaxy {
       gl.clearColor(0.005, 0.010, 0.024, 1.0);
       gl.clear(gl.COLOR_BUFFER_BIT);
 
-      // 动态 360° JWST 超深场 + 船底座流动星云穹顶
-      this.renderer.drawSky(cam.camRight, cam.camUp, cam.camFwd, cam.aspect, this.t, this.energy, this.warp);
+      // 动态 360° JWST 超深场 + 船底座流动星云穹顶 + IMAX 变形太阳炫光 + 虫洞跃迁星轨
+      this.renderer.drawSky(
+        cam.camRight,
+        cam.camUp,
+        cam.camFwd,
+        cam.aspect,
+        this.t,
+        this.energy,
+        this.warp,
+        CINEMA_SUN_DIR
+      );
 
       const activeProj = this.groups.find((g) => g.key === this.activeProjectKey);
       const qualityGain = this.quality === "ultra" ? 0.68 : this.quality === "eco" ? 1.55 : 1.0;
@@ -1236,6 +1401,46 @@ export class Galaxy {
       }
 
       this.renderer.endStars();
+
+      // 《星际穿越》卡冈图雅黑洞实时引力透镜光线追踪（三层均呈现震撼时空奇点）
+      if (this.level === "universe") {
+        // 宇宙总览：卡冈图雅超大质量黑洞坐镇全局星系中心，弯曲周围星光并点燃炽热吸积盘
+        this.renderer.drawGargantua(cam, this.t, [0, 0, 0], this.far ? 1.32 : 0.72, this.energy, this.pulseAmp, 0.96);
+      } else if (this.level === "galaxy") {
+        // 星系内部：超大质量银心黑洞在星系中心咆哮，百余对话星球环绕公转
+        this.renderer.drawGargantua(cam, this.t, [0, -0.6, 0], 0.86, this.energy, this.pulseAmp, 0.95);
+      } else if (this.level === "planet") {
+        // 星球近轨：卡冈图雅黑洞悬于深空地平线远方（经典《星际穿越》构图）
+        this.renderer.drawGargantua(cam, this.t, [14.8, 4.2, -26.5], 2.55, this.energy, this.pulseAmp, 0.96);
+
+        // 《流浪地球2》级真 3D GPU 巨行星 + 万丈行星发动机重聚变蓝色光柱 + 精确本影土星环
+        if (activeProj) {
+          const { roots } = buildProjectTree(activeProj, this.edges);
+          const planetEntry = roots.find((r) => r.root.id === this.activePlanetRootId) || roots[0];
+          const mainNode = planetEntry?.root;
+          if (mainNode) {
+            const pal = PLANET_PALETTES[mainNode.agent_id] || PLANET_PALETTES.default;
+            const hot = isActiveNode(mainNode) || (planetEntry.moons || []).some(isActiveNode);
+            const enginePower = this.demo
+              ? 1.15
+              : hot
+              ? 1.05 + this.pulseAmp * 0.35
+              : 0.62 + this.energy * 0.35;
+            this.renderer.drawHeroPlanet3D(cam, this.t, {
+              pos: [0, 0, 0],
+              radius: 2.75,
+              sunDir: CINEMA_SUN_DIR,
+              colorLit: hexToRgb01(pal.lit, [0.86, 0.92, 0.98]),
+              colorMid: hexToRgb01(pal.mid, [0.24, 0.48, 0.72]),
+              atmoCol: mainNode.agent_id === "antigravity" ? [0.46, 0.62, 1.0] : [0.24, 0.68, 1.0],
+              ringCol: [0.84, 0.80, 0.72],
+              hasRing: true,
+              enginePower,
+              seed: (hashStr(mainNode.id) % 1000) * 0.01,
+            });
+          }
+        }
+      }
     } else {
       c.fillStyle = "#030712";
       c.fillRect(0, 0, W, H);
@@ -1354,7 +1559,7 @@ export class Galaxy {
     // 项目星系铭牌
     if (!clean) {
       const occupied = [];
-      const minY = 66, maxY = H - 92;
+      const minY = 98, maxY = H - 92;
       const labelList = [...sortedItems].sort((a, b) => Number(b.item.isMain) - Number(a.item.isMain));
       for (const { item, sc } of labelList) {
         const { p, isMain } = item;
@@ -1529,17 +1734,49 @@ export class Galaxy {
     if (!mainSc) return;
 
     const heroR = clamp(mainSc.scale * 2.55, 58, 152);
+    const gpuHeroActive = Boolean(this.gl && this.renderer);
+    const planetSeed = (hashStr(mainNode.id) % 1000) * 0.01;
+    const hotPlanet = isActiveNode(mainNode) || moons.some(isActiveNode) || this.demo;
 
-    // 收集所有要按深度排序绘制的对象（主星球、主空间站、子卫星、子空间站）
+    // 0) 电影前景漂浮微尘（增强近轨巨物压迫感）
+    c.save();
+    for (const d of ORBITAL_DUST) {
+      const dx = d.x + sin(this.t * d.speed + d.phase) * 1.4;
+      const dy = d.y + cos(this.t * d.speed * 0.8 + d.phase) * 0.9;
+      const dz = d.z + cos(this.t * d.speed * 0.6 + d.phase) * 1.4;
+      const ds = project3D(vp, dx, dy, dz, W, H);
+      if (!ds || ds.z > 1 || ds.w > 24) continue;
+      const a = clamp((1 - ds.w / 24) * 0.42, 0.04, 0.42);
+      c.fillStyle = `rgba(218, 236, 255, ${a.toFixed(3)})`;
+      c.beginPath();
+      c.arc(ds.x, ds.y, d.size, 0, TAU);
+      c.fill();
+    }
+    c.restore();
+
+    // 收集所有要按深度排序绘制的对象（主星球/太空电梯、主空间站、子卫星、子空间站）
     const drawables = [];
 
-    // 1) 主对话巨行星
+    // 1) 主对话巨行星（WebGL2 启用时由 GPU 实时光线追踪渲染，此处绘制《流浪地球2》3D 太空电梯与命中区）
     drawables.push({
       depth: mainSc.w,
       draw: () => {
-        drawPlanet3D(c, mainSc.x, mainSc.y, heroR, mainNode, this.t, this.focus === mainNode.id, {
-          forceHero: true,
-        });
+        if (!gpuHeroActive) {
+          drawPlanet3D(c, mainSc.x, mainSc.y, heroR, mainNode, this.t, this.focus === mainNode.id, {
+            forceHero: true,
+          });
+        } else {
+          // 太空电梯（从 2.75 半径星球赤道直插同步轨道端站 + 往返发光轿厢）
+          drawSpaceElevator3D(c, vp, 2.75, this.t, planetSeed, W, H, hotPlanet ? 1.35 : 0.75);
+          if (mainNode.live_state === "waiting_permission") {
+            const pulse = heroR * 1.18 + sin(this.t * 5.2) * 3.0;
+            c.strokeStyle = "rgba(255, 193, 94, 0.88)";
+            c.lineWidth = 1.6;
+            c.beginPath();
+            c.arc(mainSc.x, mainSc.y, pulse, 0, TAU);
+            c.stroke();
+          }
+        }
         hits.unshift({ x: mainSc.x, y: mainSc.y, r: heroR * 0.92, n: mainNode, p: proj });
       },
     });
@@ -1577,7 +1814,7 @@ export class Galaxy {
             c,
             vp,
             mainStWorld,
-            0.25,
+            0.34,
             mainNode.context?.ratio != null ? mainNode.context : null,
             this.t,
             W,
