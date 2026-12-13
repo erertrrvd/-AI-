@@ -1,15 +1,22 @@
 /**
- * 真 3D 宇宙纪录片渲染内核（WebGL2）
+ * 真 3D 物理写实宇宙与电影级 HDR 渲染内核（WebGL2）
  *
- * - 真正 4×4 透视投影与 3D 自由相机矩阵（无角度锁死）
- * - JWST / NASA 纪录片级 360° 球面动态深空穹顶：
- *   银道面星云与暗尘埃吸收裂谷 + 船底座式电离氢云墙 + 无穷深场红移微星 + 引力透镜微弧
- * - 8 种真实天文形态 3D 体积星系（GPU 开普勒差动自转 + 星云云团 + H-II 恒星形成区 + Token 径向激波）
- * - JWST 标志性六芒星光学衍射星芒（Diffraction Spikes）前景亮星 + 3D 动态宇宙长城纤维
- * - 可选 3D 空间真实哈勃影像柔和融合层
+ * 架构原则（整体真实感重构）：
+ * 1. 唯一 CameraFrame：天空穹顶、黑洞引力透镜、GPU 行星、3D 金属空间站、星系粒子、
+ *    真实哈勃面片及 2D 取景器投影全部共享同一份 view/proj/vp/tanHalfFovY，彻底消除各层滑动。
+ * 2. 统一线性 HDR + 真实硬件深度缓冲（RGBA16F + DEPTH_COMPONENT24）：
+ *    - GPU 主行星与黑洞写入精确 gl_FragDepth
+ *    - 3D 程序化金属空间站开启 DEPTH_TEST，绕行至行星背面时被弧形地平线像素级真实遮挡
+ * 3. 统一物理光照与单次后处理：
+ *    - 全部着色器输出线性 HDR 辐射亮度，统一经由四通道物理 Bloom 泛光、相机自动曝光、
+ *      单次全局 ACES 电影色调映射、极克制色差/暗角/微胶片颗粒与 sRGB 校正输出。
+ * 4. 真实天文光学细节：
+ *    - 静止无漂移深空穹顶；卡冈图雅黑洞逃逸光线重新采样真实深空背景形成爱因斯坦引力透镜弧；
+ *    - 3D 程序化金属空间站（桁架、居住舱、双离心旋转重力环、太阳翼、散热板、通信天线）
+ *      带 GGX 金属反光、解析行星本影遮阳与行星反照光。
  */
 
-const { sin, cos, PI, abs, pow, exp, sqrt, min, max, log } = Math;
+const { sin, cos, tan, PI, abs, pow, exp, sqrt, min, max, log } = Math;
 const TAU = PI * 2;
 
 export function makeRand(seed) {
@@ -29,10 +36,10 @@ export function hashStr(str) {
   return h >>> 0;
 }
 
-// ==================== 4×4 3D 矩阵数学 ====================
+// ==================== 4×4 3D 矩阵数学与唯一 CameraFrame ====================
 
 export function mat4Perspective(fovy, aspect, near, far) {
-  const f = 1.0 / Math.tan(fovy * 0.5);
+  const f = 1.0 / tan(fovy * 0.5);
   const nf = 1.0 / (near - far);
   return new Float32Array([
     f / aspect, 0, 0, 0,
@@ -110,7 +117,34 @@ export function mat4Model(pos, rot, scale) {
   ]);
 }
 
-export function project3D(vp, x, y, z, width, height) {
+/** 唯一 CameraFrame：确保 WebGL 全通道与 Canvas 2D 取景器使用 100% 一致的焦距与透视 */
+export function createCameraFrame(eye, target, up, fovDeg, aspect, near = 0.2, far = 260.0) {
+  const fovY = (fovDeg * PI) / 180;
+  const tanHalfFov = tan(fovY * 0.5);
+  const proj = mat4Perspective(fovY, aspect, near, far);
+  const view = mat4LookAt(eye, target, up);
+  const vp = mat4Mul(proj, view);
+  return {
+    eye,
+    target,
+    view,
+    proj,
+    vp,
+    camRight: [view[0], view[4], view[8]],
+    camUp: [view[1], view[5], view[9]],
+    camFwd: [-view[2], -view[6], -view[10]],
+    fovY,
+    tanHalfFov,
+    aspect,
+    near,
+    far,
+  };
+}
+
+/** 与 WebGL 透视矩阵精确一致的 3D -> 屏幕投影（scale = 世界单位 1.0 在该深度下的精确像素高度） */
+export function project3D(camOrVp, x, y, z, width, height) {
+  const vp = camOrVp.vp || camOrVp;
+  const tanHalf = camOrVp.tanHalfFov || 0.4244748;
   const cx = vp[0] * x + vp[4] * y + vp[8] * z + vp[12];
   const cy = vp[1] * x + vp[5] * y + vp[9] * z + vp[13];
   const cz = vp[2] * x + vp[6] * y + vp[10] * z + vp[14];
@@ -124,7 +158,8 @@ export function project3D(vp, x, y, z, width, height) {
     y: (1.0 - (ny * 0.5 + 0.5)) * height,
     z: nz,
     w: cw,
-    scale: height / (cw * 0.92),
+    // 精确像素焦距：f_y = H / (2 * tan(fovY/2))，世界半径 R 的屏幕像素半径即为 R * scale
+    scale: height / (2.0 * cw * tanHalf),
   };
 }
 
@@ -141,11 +176,6 @@ export const GALAXY_TYPES = [
   "M101 多臂风车星系",
 ];
 
-/**
- * 生成单个 3D 星系的静态粒子顶点数据：
- * 每顶点 9 floats: [x, y, z, r, g, b, size, alpha, omega]
- * 注：size > 100 表示带 JWST 六芒星衍射星芒的前景超亮恒星（实际像素尺寸为 size - 100）
- */
 export function buildGalaxyGeometry(type, count) {
   const rand = makeRand(type * 9973 + 1337);
   const gauss = () => (rand() + rand() + rand() - 1.5) * 0.92;
@@ -159,10 +189,10 @@ export function buildGalaxyGeometry(type, count) {
     let isHII = false;
     let isDust = false;
     let isGas = rand() < 0.14;
-    let omega = 0.22 / (0.28 + r * 1.45);
+    // 统一星系整体缓慢角速度（与 3D 哈勃照片共享同一旋转矩阵，避免滑动撕裂）
+    let omega = 0.028 / (0.35 + r * 1.4);
 
     if (type === 5) {
-      // NGC 7049 巨型椭圆星系 + 内环尘埃带
       const rr = pow(rand(), 1.55);
       const phi = Math.acos(2 * rand() - 1);
       x = rr * sin(phi) * cos(ang);
@@ -170,9 +200,8 @@ export function buildGalaxyGeometry(type, count) {
       z = rr * sin(phi) * sin(ang) * 0.92;
       isCore = rr < 0.45;
       isDust = rr > 0.28 && rr < 0.52 && abs(y) < 0.045 && rand() < 0.45;
-      omega = 0.08 / (0.4 + rr);
+      omega = 0.015;
     } else if (type === 1) {
-      // 霍格天体 / 车轮环状星系：金核 + 独立炽蓝外环 + 稀薄轮辐
       const sel = rand();
       if (sel < 0.24) {
         const rr = pow(rand(), 1.6) * 0.24;
@@ -196,7 +225,6 @@ export function buildGalaxyGeometry(type, count) {
         y = gauss() * 0.028;
       }
     } else if (type === 2) {
-      // M104 草帽星系：宽广明亮核球 + 锋利扁平外盘 + 暗尘埃吸收带
       if (isCore || rand() < 0.32) {
         const rr = pow(rand(), 1.45) * 0.58;
         const phi = Math.acos(2 * rand() - 1);
@@ -213,7 +241,6 @@ export function buildGalaxyGeometry(type, count) {
         isDust = rr > 0.72 && rr < 0.96 && abs(y) < 0.025;
       }
     } else if (type === 3) {
-      // NGC 1300 棒旋星系
       if (rand() < 0.28) {
         const bx = (rand() - 0.5) * 0.86;
         x = bx;
@@ -230,7 +257,6 @@ export function buildGalaxyGeometry(type, count) {
         isHII = sin(a * 5 + rr * 16) > 0.86;
       }
     } else if (type === 4) {
-      // 斯蒂芬相互作用双星系
       const sub = rand() < 0.55 ? 1 : -1;
       const rr = pow(rand(), 0.75) * 0.55;
       if (rand() < 0.16) {
@@ -247,9 +273,8 @@ export function buildGalaxyGeometry(type, count) {
         isCore = rr < 0.14;
         isHII = !isCore && rand() < 0.16;
       }
-      omega = 0.16 / (0.35 + rr);
+      omega = 0.022;
     } else if (type === 6) {
-      // Holmberg II 不规则星系
       const cluster = Math.floor(rand() * 14);
       const ca = cluster * 2.39996;
       const cr = sqrt((cluster + 0.5) / 14) * 0.68;
@@ -258,9 +283,8 @@ export function buildGalaxyGeometry(type, count) {
       y = gauss() * 0.18;
       isHII = cluster % 3 === 1 && rand() < 0.44;
       isCore = cluster < 2 && rand() < 0.35;
-      omega = 0.11;
+      omega = 0.015;
     } else {
-      // M51 双臂涡状 / M101 五臂风车
       const arms = type === 7 ? 5 : 2;
       if (isCore) {
         const rr = pow(rand(), 1.75) * 0.26;
@@ -281,39 +305,38 @@ export function buildGalaxyGeometry(type, count) {
       }
     }
 
-    // 真实天文黑体与电离星云光谱配色
     let cr, cg, cb;
     if (isDust) {
-      cr = 0.22; cg = 0.12; cb = 0.07;
+      cr = 0.16; cg = 0.09; cb = 0.05;
     } else if (isCore) {
-      cr = 1.00; cg = 0.82; cb = 0.54;
+      cr = 1.00; cg = 0.84; cb = 0.58;
     } else if (isHII) {
-      cr = 1.00; cg = 0.34; cb = 0.58;
+      cr = 0.96; cg = 0.36; cb = 0.56;
     } else if (type === 1) {
-      cr = 0.46; cg = 0.78; cb = 1.00;
+      cr = 0.48; cg = 0.78; cb = 1.00;
     } else if (type === 7) {
-      cr = 0.68; cg = 0.72; cb = 1.00;
+      cr = 0.68; cg = 0.76; cb = 1.00;
     } else if (type === 2) {
       cr = 0.98; cg = 0.86; cb = 0.68;
     } else {
       const dist = Math.hypot(x, z);
       const t = min(1, dist);
-      cr = 0.96 * (1 - t) + 0.42 * t;
-      cg = 0.84 * (1 - t) + 0.72 * t;
+      cr = 0.96 * (1 - t) + 0.46 * t;
+      cg = 0.84 * (1 - t) + 0.74 * t;
       cb = 0.68 * (1 - t) + 1.00 * t;
     }
 
-    const radialFade = max(0.18, 1.0 - 0.52 * (x * x + z * z));
+    const radialFade = max(0.16, 1.0 - 0.52 * (x * x + z * z));
     let sz, alpha;
     if (isGas && !isDust) {
-      sz = 13.0 + rand() * 24.0;
-      alpha = (isCore ? 0.056 : isHII ? 0.050 : 0.028) * radialFade;
+      sz = 12.0 + rand() * 22.0;
+      alpha = (isCore ? 0.042 : isHII ? 0.036 : 0.022) * radialFade;
     } else if (isDust) {
-      sz = 8.0 + rand() * 12.0;
-      alpha = 0.014;
+      sz = 7.0 + rand() * 10.0;
+      alpha = 0.011;
     } else {
-      sz = 1.05 + pow(rand(), 6.5) * 4.2;
-      alpha = (isCore ? 0.68 : 0.26 + rand() * 0.62) * radialFade;
+      sz = 1.0 + pow(rand(), 6.5) * 3.8;
+      alpha = (isCore ? 0.58 : 0.22 + rand() * 0.52) * radialFade;
     }
 
     const o = i * 9;
@@ -331,16 +354,12 @@ export function buildGalaxyGeometry(type, count) {
   return data;
 }
 
-/**
- * 生成 3D 宇宙长城（Cosmic Web 暗物质纤维网络）+ 浩瀚 3D 深空星海（含 JWST 六芒星芒亮星）
- */
 export function buildCosmicWebAndStars(webCount, starCount) {
   const rand = makeRand(20261213);
   const gauss = () => (rand() + rand() + rand() - 1.5);
   const total = webCount + starCount;
   const data = new Float32Array(total * 9);
 
-  // 1) 三维宇宙纤维网（大尺度暗物质纤维与星系团超节点）
   const nodes = Array.from({ length: 28 }, (_, i) => {
     const a = (i / 28) * TAU * 1.6 - 2.0;
     const rad = 24 + sin(i * 1.25) * 14 + gauss() * 5;
@@ -367,33 +386,33 @@ export function buildCosmicWebAndStars(webCount, starCount) {
     data[o] = x;
     data[o + 1] = y;
     data[o + 2] = z;
-    data[o + 3] = warm ? 0.96 : 0.34;
-    data[o + 4] = warm ? 0.68 : 0.58;
-    data[o + 5] = warm ? 0.44 : 1.00;
-    data[o + 6] = gas ? 22.0 + rand() * 26.0 : 1.05 + pow(rand(), 5.0) * 3.0;
-    data[o + 7] = gas ? 0.014 : 0.095 + rand() * 0.24;
-    data[o + 8] = 0.007;
+    data[o + 3] = warm ? 0.92 : 0.34;
+    data[o + 4] = warm ? 0.68 : 0.56;
+    data[o + 5] = warm ? 0.44 : 0.96;
+    data[o + 6] = gas ? 20.0 + rand() * 24.0 : 1.0 + pow(rand(), 5.0) * 2.6;
+    data[o + 7] = gas ? 0.011 : 0.08 + rand() * 0.20;
+    data[o + 8] = 0.0; // 宇宙长城保持静止稳定参照，不人为乱转
   }
 
-  // 2) 浩瀚 3D 立体深空星海（覆盖半径 14 ~ 145 的无垠球域，含 JWST 六芒星衍射亮星）
   for (let i = 0; i < starCount; i++) {
     const u = rand() * 2 - 1;
     const th = rand() * TAU;
     const sr = sqrt(1 - u * u);
-    const dist = 15 + pow(rand(), 0.58) * 130;
+    const dist = 22 + pow(rand(), 0.55) * 165;
     const x = dist * sr * cos(th);
     const y = dist * u;
     const z = dist * sr * sin(th);
 
     const spec = rand();
     let cr, cg, cb;
-    if (spec < 0.20) { cr = 1.00; cg = 0.83; cb = 0.58; }       // K/G 型暖金恒星
-    else if (spec < 0.52) { cr = 0.92; cg = 0.96; cb = 1.00; }  // A/F 型纯白恒星
-    else if (spec < 0.84) { cr = 0.62; cg = 0.82; cb = 1.00; }  // O/B 型炽蓝巨星
-    else { cr = 1.00; cg = 0.55; cb = 0.62; }                   // M 型红巨星/红移星
+    if (spec < 0.22) { cr = 1.00; cg = 0.84; cb = 0.60; }
+    else if (spec < 0.58) { cr = 0.94; cg = 0.96; cb = 1.00; }
+    else if (spec < 0.86) { cr = 0.66; cg = 0.84; cb = 1.00; }
+    else { cr = 1.00; cg = 0.60; cb = 0.58; }
 
-    const isSpiked = rand() < 0.022 && dist < 85; // 约 2.2% 前景亮星带 JWST 六芒星衍射星芒
-    const bright = !isSpiked && rand() < 0.06;
+    // 极克制的 JWST 6 尖衍射前景星（0.9% 比例，避免满屏星芒喧宾夺主）
+    const isSpiked = rand() < 0.009 && dist < 85;
+    const bright = !isSpiked && rand() < 0.045;
     const o = (webCount + i) * 9;
     data[o] = x;
     data[o + 1] = y;
@@ -401,32 +420,165 @@ export function buildCosmicWebAndStars(webCount, starCount) {
     data[o + 3] = cr;
     data[o + 4] = cg;
     data[o + 5] = cb;
-    // size > 100 编码为六芒星芒亮星
     data[o + 6] = isSpiked
-      ? 100.0 + 16.0 + rand() * 14.0
+      ? 100.0 + 13.0 + rand() * 10.0
       : bright
-      ? 3.8 + rand() * 3.4
-      : 1.0 + pow(rand(), 3.0) * 2.2;
-    data[o + 7] = isSpiked ? 0.96 : bright ? 0.86 : 0.20 + rand() * 0.52;
-    data[o + 8] = 0.003 * (rand() - 0.5);
+      ? 3.2 + rand() * 2.6
+      : 0.95 + pow(rand(), 3.2) * 1.9;
+    data[o + 7] = isSpiked ? 0.85 : bright ? 0.78 : 0.16 + rand() * 0.44;
+    data[o + 8] = 0.0; // 背景恒星完全固定在天球上，镜头旋转才有真实航天惯性感
   }
 
   return data;
 }
 
-// ==================== WebGL2 着色器源码 ====================
+// ==================== 真 3D 程序化金属空间站几何网格生成器 ====================
+// 顶点格式：8 floats/vert = [x, y, z, nx, ny, nz, matId, groupFlag]
+// groupFlag: 0 = 静止主体（主桁架/居住舱/太阳翼/散热板/通信天线）, 1 = 正向旋转离心环, -1 = 反向旋转离心环
+// matId: 0=白色隔热舱体, 1=深钛合金桁架, 2=金蓝光伏太阳翼, 3=暖白舷窗/灯带, 4=通信脉冲天线
 
-// 通道 1：JWST / NASA 纪录片级 360° 动态深空穹顶着色器
-const SKY_VERT = `#version 300 es
+function buildStationMesh() {
+  const verts = [];
+  const pushTri = (a, b, c, n, matId, grp) => {
+    verts.push(
+      a[0], a[1], a[2], n[0], n[1], n[2], matId, grp,
+      b[0], b[1], b[2], n[0], n[1], n[2], matId, grp,
+      c[0], c[1], c[2], n[0], n[1], n[2], matId, grp
+    );
+  };
+
+  const addBox = (cx, cy, cz, sx, sy, sz, matId, grp = 0) => {
+    const hx = sx * 0.5, hy = sy * 0.5, hz = sz * 0.5;
+    const faces = [
+      { n: [1, 0, 0], pts: [[hx,-hy,-hz],[hx,hy,-hz],[hx,hy,hz],[hx,-hy,hz]] },
+      { n: [-1, 0, 0], pts: [[-hx,-hy,hz],[-hx,hy,hz],[-hx,hy,-hz],[-hx,-hy,-hz]] },
+      { n: [0, 1, 0], pts: [[-hx,hy,-hz],[-hx,hy,hz],[hx,hy,hz],[hx,hy,-hz]] },
+      { n: [0, -1, 0], pts: [[-hx,-hy,hz],[-hx,-hy,-hz],[hx,-hy,-hz],[hx,-hy,hz]] },
+      { n: [0, 0, 1], pts: [[-hx,-hy,hz],[hx,-hy,hz],[hx,hy,hz],[-hx,hy,hz]] },
+      { n: [0, 0, -1], pts: [[hx,-hy,-hz],[-hx,-hy,-hz],[-hx,hy,-hz],[hx,hy,-hz]] },
+    ];
+    for (const f of faces) {
+      const p = f.pts.map(([x, y, z]) => [cx + x, cy + y, cz + z]);
+      pushTri(p[0], p[1], p[2], f.n, matId, grp);
+      pushTri(p[0], p[2], p[3], f.n, matId, grp);
+    }
+  };
+
+  const addCylinderX = (cx, cy, cz, len, r, segs, matId, grp = 0) => {
+    const x0 = cx - len * 0.5;
+    const x1 = cx + len * 0.5;
+    for (let i = 0; i < segs; i++) {
+      const a0 = (i / segs) * TAU;
+      const a1 = ((i + 1) / segs) * TAU;
+      const c0 = cos(a0), s0 = sin(a0);
+      const c1 = cos(a1), s1 = sin(a1);
+      const am = (a0 + a1) * 0.5;
+      const nSide = [0, cos(am), sin(am)];
+      const p00 = [x0, cy + c0 * r, cz + s0 * r];
+      const p01 = [x0, cy + c1 * r, cz + s1 * r];
+      const p10 = [x1, cy + c0 * r, cz + s0 * r];
+      const p11 = [x1, cy + c1 * r, cz + s1 * r];
+      pushTri(p00, p10, p11, nSide, matId, grp);
+      pushTri(p00, p11, p01, nSide, matId, grp);
+      // 端盖
+      pushTri([x0, cy, cz], p01, p00, [-1, 0, 0], matId, grp);
+      pushTri([x1, cy, cz], p10, p11, [1, 0, 0], matId, grp);
+    }
+  };
+
+  // 添加绕 X 轴旋转的《流浪地球2》领航员级离心重力环
+  const addCentrifugeRing = (xPos, majorR, tubeW, tubeH, segs, grp) => {
+    for (let i = 0; i < segs; i++) {
+      const a0 = (i / segs) * TAU;
+      const a1 = ((i + 1) / segs) * TAU;
+      const c0 = cos(a0), s0 = sin(a0);
+      const c1 = cos(a1), s1 = sin(a1);
+      const am = (a0 + a1) * 0.5;
+      const rIn = majorR - tubeH * 0.5;
+      const rOut = majorR + tubeH * 0.5;
+      const x0 = xPos - tubeW * 0.5;
+      const x1 = xPos + tubeW * 0.5;
+      const mat = i % 3 === 0 ? 3 : 0; // 每隔 3 段嵌入暖白舷窗舱段
+
+      // 外圈面
+      const o00 = [x0, c0 * rOut, s0 * rOut];
+      const o01 = [x0, c1 * rOut, s1 * rOut];
+      const o10 = [x1, c0 * rOut, s0 * rOut];
+      const o11 = [x1, c1 * rOut, s1 * rOut];
+      pushTri(o00, o10, o11, [0, cos(am), sin(am)], mat, grp);
+      pushTri(o00, o11, o01, [0, cos(am), sin(am)], mat, grp);
+
+      // 内圈面
+      const i00 = [x0, c0 * rIn, s0 * rIn];
+      const i01 = [x0, c1 * rIn, s1 * rIn];
+      const i10 = [x1, c0 * rIn, s0 * rIn];
+      const i11 = [x1, c1 * rIn, s1 * rIn];
+      pushTri(i00, i11, i10, [0, -cos(am), -sin(am)], 1, grp);
+      pushTri(i00, i01, i11, [0, -cos(am), -sin(am)], 1, grp);
+
+      // 左右侧面
+      pushTri(i00, o00, o01, [-1, 0, 0], 0, grp);
+      pushTri(i00, o01, i01, [-1, 0, 0], 0, grp);
+      pushTri(i10, o11, o10, [1, 0, 0], 0, grp);
+      pushTri(i10, i11, o11, [1, 0, 0], 0, grp);
+    }
+    // 4 根辐射支撑桁架辐条
+    for (let s = 0; s < 4; s++) {
+      const a = (s / 4) * TAU;
+      const rMid = majorR * 0.5;
+      const cy = cos(a) * rMid;
+      const cz = sin(a) * rMid;
+      if (s % 2 === 0) addBox(xPos, cy, cz, 0.055, majorR, 0.055, 1, grp);
+      else addBox(xPos, cy, cz, 0.055, 0.055, majorR, 1, grp);
+    }
+  };
+
+  // 1) 主轴桁架与加压核心居住舱段（沿 X 轴展开）
+  addBox(0, 0, 0, 3.8, 0.14, 0.14, 1, 0);
+  addCylinderX(0, 0, 0, 1.35, 0.22, 14, 0, 0);
+  addCylinderX(-1.05, 0, 0, 0.52, 0.17, 12, 0, 0);
+  addCylinderX(1.05, 0, 0, 0.52, 0.17, 12, 0, 0);
+  // 核心对接球与观察窗灯带
+  addBox(0, 0.21, 0, 0.42, 0.06, 0.14, 3, 0);
+  addBox(0, -0.21, 0, 0.42, 0.06, 0.14, 3, 0);
+
+  // 2) 双反向旋转领航员离心重力环（外环大、副环紧随，电影级机械厚重感）
+  addCentrifugeRing(-0.42, 0.92, 0.14, 0.12, 24, 1);
+  addCentrifugeRing(0.46, 0.72, 0.11, 0.10, 20, -1);
+
+  // 3) 4 组共 8 片巨型金蓝光伏太阳翼（ISS / 领航员标志性镜面反光翼）
+  const wingXs = [-1.68, -1.28, 1.28, 1.68];
+  for (const wx of wingXs) {
+    addBox(wx, 0, 0.96, 0.26, 0.018, 1.52, 2, 0);
+    addBox(wx, 0, -0.96, 0.26, 0.018, 1.52, 2, 0);
+    // 翼根支撑杆
+    addBox(wx, 0, 0, 0.04, 0.04, 0.46, 1, 0);
+  }
+
+  // 4) 白色热控散热翼（垂直于太阳翼）
+  addBox(-0.88, 0.48, 0, 0.18, 0.62, 0.016, 0, 0);
+  addBox(0.88, -0.48, 0, 0.18, 0.62, 0.016, 0, 0);
+
+  // 5) 顶部高增益定向通信天线（AI 委派协作时点亮定向信标）
+  addBox(0, 0.44, 0, 0.045, 0.42, 0.045, 1, 0);
+  addBox(0, 0.66, 0, 0.24, 0.05, 0.24, 4, 0);
+
+  return new Float32Array(verts);
+}
+
+// ==================== WebGL2 线性 HDR 着色器管线 ====================
+
+const FULLSCREEN_VERT = `#version 300 es
 precision highp float;
 out vec2 vUv;
 void main() {
   vec2 pos = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
   vUv = pos;
-  gl_Position = vec4(pos * 2.0 - 1.0, 0.999, 1.0);
+  gl_Position = vec4(pos * 2.0 - 1.0, 0.9999, 1.0);
 }
 `;
 
+// 通道 1：物理一致深空穹顶（静止无漂移、精确匹配 uTanHalfFov、线性 HDR 太阳与极克制变形炫光）
 const SKY_FRAG = `#version 300 es
 precision highp float;
 in vec2 vUv;
@@ -435,9 +587,10 @@ uniform vec3 uCamUp;
 uniform vec3 uCamFwd;
 uniform vec3 uSunDir;
 uniform float uAspect;
+uniform float uTanHalfFov;
 uniform float uTime;
-uniform float uEnergy;
 uniform float uWarp;
+uniform float uShowSun;
 uniform sampler2D uSkyDeep;
 uniform sampler2D uSkyNebula;
 uniform float uSkyReady;
@@ -449,47 +602,31 @@ float hash3(vec3 p) {
   return fract((p.x + p.y) * p.z);
 }
 
-float noise3(vec3 p) {
-  vec3 i = floor(p);
-  vec3 f = fract(p);
-  f = f * f * (3.0 - 2.0 * f);
-  return mix(
-    mix(mix(hash3(i + vec3(0,0,0)), hash3(i + vec3(1,0,0)), f.x),
-        mix(hash3(i + vec3(0,1,0)), hash3(i + vec3(1,1,0)), f.x), f.y),
-    mix(mix(hash3(i + vec3(0,0,1)), hash3(i + vec3(1,0,1)), f.x),
-        mix(hash3(i + vec3(0,1,1)), hash3(i + vec3(1,1,1)), f.x), f.y),
-    f.z
-  );
-}
-
 vec2 mirrorUv(vec2 uv) {
   vec2 m = mod(uv, 2.0);
   return vec2(m.x > 1.0 ? 2.0 - m.x : m.x, m.y > 1.0 ? 2.0 - m.y : m.y);
 }
 
-vec3 sampleWebbDome(vec3 dir, float t) {
+vec3 sampleFixedSky(vec3 dir) {
   float lon = atan(dir.z, dir.x) / 6.2831853 + 0.5;
   float lat = asin(clamp(dir.y, -1.0, 1.0)) / 3.1415926 + 0.5;
 
-  // 层 1：JWST 韦伯超深场 SMACS 0723 实拍（IMAX 高动态深空黑场）
-  vec2 uvDeep = mirrorUv(vec2((lon + t * 0.0018) * 3.0, lat * 2.0));
+  // 静止深空底图（无自主滑动，保证镜头环绕时的真实宇宙参考系）
+  vec2 uvDeep = mirrorUv(vec2(lon * 2.0, lat * 1.5));
   vec3 deep = texture(uSkyDeep, uvDeep).rgb;
-  deep = pow(max(deep - vec3(0.016), vec3(0.0)), vec3(1.42)) * 0.78;
+  // 转线性空间并严格压暗黑位，保持太空真实真空感
+  deep = pow(max(deep - vec3(0.024), vec3(0.0)), vec3(2.2)) * 0.42;
 
-  // 层 2：银道面深空尘埃与船底座电离星云带
-  float band = exp(-abs(dir.y * 0.78 + dir.x * 0.42 - dir.z * 0.25) * 3.2);
-  float swirl = noise3(dir * 3.2 + vec3(t * 0.022, -t * 0.014, t * 0.018));
-  vec2 uvNeb = mirrorUv(vec2(
-    (lon - t * 0.0025) * 2.0 + 0.25 + (swirl - 0.5) * 0.025,
-    clamp(lat * 1.45 - 0.22 + (swirl - 0.5) * 0.018, 0.0, 1.0)
-  ));
+  // 极克制的真实银道面微光带（仅在银道面局部自然融合，避免满屏糊状彩雾）
+  float band = exp(-abs(dir.y * 0.78 + dir.x * 0.40 - dir.z * 0.24) * 4.4);
+  vec2 uvNeb = mirrorUv(vec2(lon * 1.5 + 0.18, clamp(lat * 1.25 - 0.12, 0.0, 1.0)));
   vec3 neb = texture(uSkyNebula, uvNeb).rgb;
-  neb = pow(max(neb - vec3(0.025), vec3(0.0)), vec3(1.55)) * (0.28 + uEnergy * 0.12);
+  neb = pow(max(neb - vec3(0.035), vec3(0.0)), vec3(2.35)) * 0.22;
 
   return deep + neb * band;
 }
 
-vec3 deepFieldStars(vec3 dir, float scale, float threshold, float sharpness, float t) {
+vec3 starField(vec3 dir, float scale, float threshold, float sharpness) {
   vec3 p = dir * scale;
   vec3 cell = floor(p);
   vec3 f = fract(p) - 0.5;
@@ -498,95 +635,73 @@ vec3 deepFieldStars(vec3 dir, float scale, float threshold, float sharpness, flo
   vec3 jitter = vec3(hash3(cell + 11.7), hash3(cell + 23.4), hash3(cell + 37.1)) - 0.5;
   float d = length(f - jitter * 0.72);
   float star = exp(-d * d * sharpness);
-  float tw = 0.86 + 0.14 * sin(t * 2.1 + h * 150.0);
-  vec3 tint = mix(vec3(0.74, 0.88, 1.0), vec3(1.0, 0.86, 0.68), fract(h * 29.7));
-  return tint * star * tw * pow(smoothstep(threshold, 1.0, h), 1.5);
+  vec3 tint = mix(vec3(0.76, 0.88, 1.0), vec3(1.0, 0.86, 0.68), fract(h * 29.7));
+  return tint * star * pow(smoothstep(threshold, 1.0, h), 1.65);
 }
 
-// IMAX 70mm 变形宽银幕太阳镜头炫光（《星际穿越》《流浪地球2》同款光学质感）
-vec3 sunAnamorphicFlare(vec3 dir, vec3 sunDir, vec2 ndc, vec3 camRight, vec3 camUp, vec3 camFwd, float aspect) {
+vec3 sunOptics(vec3 dir, vec3 sunDir, vec2 ndc, vec3 camRight, vec3 camUp, vec3 camFwd, float aspect, float tanHalf) {
   float sDot = dot(dir, sunDir);
   vec3 col = vec3(0.0);
   if (sDot > 0.0) {
-    // 太阳本体与日冕
-    float core = exp(-max(0.0, 1.0 - sDot) * 2800.0) * 3.2;
-    float corona = exp(-max(0.0, 1.0 - sDot) * 95.0) * 0.75;
-    float outerHalo = exp(-max(0.0, 1.0 - sDot) * 14.0) * 0.16;
-    col += vec3(1.0, 0.96, 0.88) * core;
-    col += vec3(1.0, 0.84, 0.58) * corona;
-    col += vec3(0.32, 0.58, 0.96) * outerHalo;
+    // 线性 HDR 高亮太阳圆面与自然日冕（靠后处理 Bloom 扩散真实光晕）
+    float core = exp(-max(0.0, 1.0 - sDot) * 4200.0) * 8.5;
+    float corona = exp(-max(0.0, 1.0 - sDot) * 140.0) * 1.15;
+    float halo = exp(-max(0.0, 1.0 - sDot) * 18.0) * 0.14;
+    col += vec3(1.0, 0.97, 0.92) * core + vec3(1.0, 0.85, 0.62) * corona + vec3(0.32, 0.58, 0.98) * halo;
   }
 
-  // 将太阳投影到屏幕坐标，绘制标志性水平蓝色变形镜头光条与光学鬼影
+  // 与相机 uTanHalfFov 100% 一致的水平变形宽银幕光条
   float sunZ = dot(sunDir, camFwd);
-  if (sunZ > 0.12) {
+  if (sunZ > 0.15) {
     vec2 sunNdc = vec2(
-      dot(sunDir, camRight) / (sunZ * aspect * 0.52),
-      dot(sunDir, camUp) / (sunZ * 0.52)
+      dot(sunDir, camRight) / (sunZ * aspect * tanHalf),
+      dot(sunDir, camUp) / (sunZ * tanHalf)
     );
     vec2 diff = ndc - sunNdc;
-    float vis = smoothstep(0.12, 0.55, sunZ) * smoothstep(2.2, 0.6, length(sunNdc));
-    // 宽幅水平变形蓝金光条（Panavision Anamorphic Streak）
-    float streakY = exp(-abs(diff.y) * 58.0);
-    float streakX = exp(-abs(diff.x) * 1.45);
-    float streakCore = exp(-abs(diff.y) * 180.0) * exp(-abs(diff.x) * 3.8);
-    col += vec3(0.38, 0.72, 1.0) * streakY * streakX * 0.42 * vis;
-    col += vec3(0.95, 0.97, 1.0) * streakCore * 0.55 * vis;
+    float vis = smoothstep(0.15, 0.55, sunZ) * smoothstep(2.1, 0.5, length(sunNdc));
+    float streak = exp(-abs(diff.y) * 72.0) * exp(-abs(diff.x) * 1.6);
+    float coreStreak = exp(-abs(diff.y) * 210.0) * exp(-abs(diff.x) * 4.2);
+    col += vec3(0.34, 0.68, 1.0) * streak * 0.45 * vis;
+    col += vec3(1.0, 0.98, 0.94) * coreStreak * 0.65 * vis;
 
-    // 柔和光学虹膜鬼影（Iris Ghosts）
-    vec2 g1 = ndc + sunNdc * 0.45;
+    // 克制光学镜片鬼影
+    vec2 g1 = ndc + sunNdc * 0.48;
     float r1 = length(g1 * vec2(aspect, 1.0));
-    col += vec3(0.28, 0.56, 0.95) * exp(-pow((r1 - 0.18) * 24.0, 2.0)) * 0.08 * vis;
-    vec2 g2 = ndc + sunNdc * 0.92;
-    float r2 = length(g2 * vec2(aspect, 1.0));
-    col += vec3(0.95, 0.72, 0.42) * exp(-r2 * r2 * 65.0) * 0.10 * vis;
+    col += vec3(0.28, 0.54, 0.92) * exp(-pow((r1 - 0.16) * 28.0, 2.0)) * 0.06 * vis;
   }
   return col;
-}
-
-// ACES 电影级色调映射
-vec3 acesTone(vec3 x) {
-  float a = 2.51;
-  float b = 0.03;
-  float c = 2.43;
-  float d = 0.59;
-  float e = 0.14;
-  return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
 }
 
 void main() {
   vec2 ndc = vUv * 2.0 - 1.0;
   float rad = length(ndc);
   float ang = atan(ndc.y, ndc.x);
+  vec2 warpedNdc = ndc * (1.0 - uWarp * 0.11 * smoothstep(0.0, 1.2, rad));
+  // 严格使用 uTanHalfFov，与 3D 透视矩阵 100% 锁定不滑动
+  vec3 dir = normalize(uCamFwd + uCamRight * (warpedNdc.x * uAspect * uTanHalfFov) + uCamUp * (warpedNdc.y * uTanHalfFov));
 
-  // 《星际穿越》虫洞曲率跃迁扭曲（切层瞬间触发时空隧道星轨）
-  vec2 warpedNdc = ndc * (1.0 - uWarp * 0.14 * smoothstep(0.0, 1.2, rad));
-  vec3 dir = normalize(uCamFwd + uCamRight * (warpedNdc.x * uAspect * 0.52) + uCamUp * (warpedNdc.y * 0.52));
-
-  vec3 col = vec3(0.0012, 0.0022, 0.0052);
+  vec3 col = vec3(0.0005, 0.0009, 0.0022);
   if (uSkyReady > 0.5) {
-    col += sampleWebbDome(dir, uTime);
+    col += sampleFixedSky(dir);
   }
-  col += deepFieldStars(dir, 210.0, 0.968, 115.0, uTime) * 0.56;
-  col += sunAnamorphicFlare(dir, normalize(uSunDir), ndc, uCamRight, uCamUp, uCamFwd, uAspect);
+  col += starField(dir, 220.0, 0.968, 130.0) * 0.55;
+  col += starField(dir, 460.0, 0.982, 160.0) * 0.28;
 
-  // 虫洞跃迁时的蓝金切伦科夫径向星轨隧道
+  if (uShowSun > 0.5) {
+    col += sunOptics(dir, normalize(uSunDir), ndc, uCamRight, uCamUp, uCamFwd, uAspect, uTanHalfFov);
+  }
+
+  // 切层跃迁时的写实光学折射晕（告别卡通放射条纹，仅保留克制的深空镜头蓝移微光）
   if (uWarp > 0.005) {
-    float rays = pow(max(0.0, sin(ang * 38.0 + uTime * 9.0) * 0.5 + 0.5), 6.0);
-    float rays2 = pow(max(0.0, sin(ang * 72.0 - uTime * 14.0) * 0.5 + 0.5), 8.0);
-    float tunnelMask = smoothstep(0.18, 1.15, rad);
-    float shockRing = exp(-pow((rad - (1.1 - uWarp * 0.85)) * 8.5, 2.0));
-    col += vec3(0.28, 0.68, 1.0) * (rays * 0.55 + rays2 * 0.45) * tunnelMask * uWarp * 0.95;
-    col += vec3(1.0, 0.84, 0.55) * shockRing * uWarp * 0.65;
+    float rim = smoothstep(0.45, 1.25, rad);
+    col += vec3(0.08, 0.20, 0.38) * rim * uWarp * 0.28;
   }
 
-  col = acesTone(col);
-  float vig = 1.0 - dot(ndc, ndc) * 0.16;
-  fragColor = vec4(col * vig, 1.0);
+  fragColor = vec4(col, 1.0);
 }
 `;
 
-// ==================== 通道 1B：《星际穿越》卡冈图雅黑洞 GPU 实时引力透镜光线追踪 ====================
+// 通道 2：《星际穿越》卡冈图雅黑洞（逃逸光线真实采样深空背景形成引力透镜弧 + 线性 HDR 输出）
 const GARGANTUA_FRAG = `#version 300 es
 precision highp float;
 in vec2 vUv;
@@ -594,13 +709,17 @@ uniform vec3 uCamEye;
 uniform vec3 uCamRight;
 uniform vec3 uCamUp;
 uniform vec3 uCamFwd;
+uniform mat4 uViewProj;
 uniform float uAspect;
+uniform float uTanHalfFov;
 uniform float uTime;
 uniform vec3 uBhPos;
 uniform float uBhRadius;
 uniform float uEnergy;
 uniform float uPulseAmp;
 uniform float uOpacity;
+uniform sampler2D uSkyDeep;
+uniform float uSkyReady;
 out vec4 fragColor;
 
 float hash31(vec3 p) {
@@ -633,22 +752,38 @@ float fbmDisk(vec3 p) {
   return v;
 }
 
-vec3 acesTone(vec3 x) {
-  return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+vec2 mirrorUv(vec2 uv) {
+  vec2 m = mod(uv, 2.0);
+  return vec2(m.x > 1.0 ? 2.0 - m.x : m.x, m.y > 1.0 ? 2.0 - m.y : m.y);
+}
+
+vec3 sampleLensedBg(vec3 dir) {
+  vec3 col = vec3(0.0005, 0.0009, 0.0022);
+  if (uSkyReady > 0.5) {
+    float lon = atan(dir.z, dir.x) / 6.2831853 + 0.5;
+    float lat = asin(clamp(dir.y, -1.0, 1.0)) / 3.1415926 + 0.5;
+    vec3 deep = texture(uSkyDeep, mirrorUv(vec2(lon * 2.0, lat * 1.5))).rgb;
+    col += pow(max(deep - vec3(0.024), vec3(0.0)), vec3(2.2)) * 0.48;
+  }
+  vec3 p = dir * 220.0;
+  vec3 cell = floor(p);
+  vec3 f = fract(p) - 0.5;
+  float h = hash31(cell);
+  if (h > 0.965) {
+    float d = length(f);
+    col += vec3(0.85, 0.92, 1.0) * exp(-d * d * 120.0) * 0.65;
+  }
+  return col;
 }
 
 void main() {
   if (uOpacity <= 0.01) discard;
   vec2 ndc = vUv * 2.0 - 1.0;
-  // 匹配 46° 垂直视角 (tan(23°) ≈ 0.42447)
-  float tanHalf = 0.4244748;
-  vec3 rd = normalize(uCamFwd + uCamRight * (ndc.x * uAspect * tanHalf) + uCamUp * (ndc.y * tanHalf));
+  vec3 rd = normalize(uCamFwd + uCamRight * (ndc.x * uAspect * uTanHalfFov) + uCamUp * (ndc.y * uTanHalfFov));
 
-  // 转换到以黑洞事件视界半径 Rs=1.0 为单位的局部空间
   vec3 ro = (uCamEye - uBhPos) / max(0.001, uBhRadius);
-  float boundR = 9.8;
+  float boundR = 9.6;
 
-  // 快速包围球剔除，确保非黑洞区域零开销
   float b = dot(ro, rd);
   float c = dot(ro, ro) - boundR * boundR;
   float disc = b * b - c;
@@ -659,7 +794,6 @@ void main() {
   float tFar = -b + sq;
   if (tFar <= 0.0) discard;
 
-  // 经典《星际穿越》近侧视卡冈图雅倾角：让前方盘面横贯黑洞，后方盘面被强引力透镜弯成上下双拱光环！
   float tiltX = -0.26;
   float tiltZ = -0.14;
   float cx = cos(tiltX), sx = sin(tiltX);
@@ -678,7 +812,6 @@ void main() {
   bool hitHorizon = false;
   float minR = 100.0;
 
-  // 广义相对论史瓦西零测地线弯曲步进（72 步精细弯曲）
   for (int i = 0; i < 72; i++) {
     float r2 = dot(pos, pos);
     float r = sqrt(r2);
@@ -692,7 +825,6 @@ void main() {
       break;
     }
 
-    // 真实爱因斯坦光线偏折加速度：a = -1.5 * |r x d|^2 * r / |r|^5
     vec3 hVec = cross(pos, dir);
     float h2 = dot(hVec, hVec);
     float dt = clamp(r * 0.082, 0.042, 0.38);
@@ -702,63 +834,69 @@ void main() {
     vec3 prevPos = pos;
     pos += dir * dt;
 
-    // 检测光线是否穿过吸积盘赤道面（前景盘面横切视界 + 背面盘面经引力透镜弯折成上下双拱！）
     vec3 p0 = diskRot * prevPos;
     vec3 p1 = diskRot * pos;
     if ((p0.y <= 0.0 && p1.y >= 0.0) || (p0.y >= 0.0 && p1.y <= 0.0)) {
       float frac = abs(p0.y) / max(0.0001, abs(p0.y - p1.y));
       vec3 hitL = mix(p0, p1, frac);
       float rad = length(hitL.xz);
-      if (rad > 1.72 && rad < 8.2) {
-        // 开普勒差动高速旋转等离子体丝状纹理
+      if (rad > 1.72 && rad < 8.0) {
         float phi = atan(hitL.z, hitL.x);
-        float swirl = phi + uTime * (1.45 / pow(rad, 0.65)) + 3.2 * log(rad);
-        vec3 nCoord = vec3(cos(swirl) * rad * 0.85, sin(swirl) * rad * 0.85, rad * 1.6 - uTime * 0.38);
+        float swirl = phi + uTime * (1.25 / pow(rad, 0.65)) + 3.1 * log(rad);
+        vec3 nCoord = vec3(cos(swirl) * rad * 0.85, sin(swirl) * rad * 0.85, rad * 1.5 - uTime * 0.32);
         float turb = fbmDisk(nCoord);
-        float rings = 0.52 + 0.48 * sin(rad * 10.5 - turb * 4.8 + uTime * 0.9);
+        float rings = 0.55 + 0.45 * sin(rad * 10.0 - turb * 4.5 + uTime * 0.7);
 
         float innerFade = smoothstep(1.72, 2.18, rad);
-        float outerFade = 1.0 - smoothstep(4.8, 8.2, rad);
-        float density = innerFade * outerFade * (0.38 + 0.88 * turb) * rings;
+        float outerFade = 1.0 - smoothstep(4.6, 8.0, rad);
+        float density = innerFade * outerFade * (0.36 + 0.88 * turb) * rings;
 
-        // 相对论多普勒聚束效应（迎向相机一侧灼白耀眼，背离一侧深橙暗红）
         vec3 velLocal = normalize(vec3(-hitL.z, 0.0, hitL.x));
         vec3 velWorld = transpose(diskRot) * velLocal;
         float doppler = dot(velWorld, -rd);
-        float beam = pow(clamp(1.0 + doppler * 0.62, 0.32, 2.05), 2.4);
+        float beam = pow(clamp(1.0 + doppler * 0.62, 0.30, 2.15), 2.35);
 
-        // 黑体高温光谱：内缘白金炽热 -> 中段烈焰橙金 -> 外缘深红余烬
-        float temp = clamp(1.0 - (rad - 1.75) / 5.8, 0.0, 1.0);
-        vec3 hotCol = mix(vec3(0.92, 0.24, 0.04), vec3(1.0, 0.74, 0.36), pow(temp, 0.72));
-        hotCol = mix(hotCol, vec3(1.0, 0.97, 0.90), smoothstep(0.60, 1.0, temp) * 0.88);
-        hotCol = mix(hotCol, vec3(0.86, 0.95, 1.0), clamp(doppler * 0.55, 0.0, 0.62));
+        float temp = clamp(1.0 - (rad - 1.75) / 5.6, 0.0, 1.0);
+        vec3 hotCol = mix(vec3(0.92, 0.22, 0.03), vec3(1.0, 0.72, 0.34), pow(temp, 0.75));
+        hotCol = mix(hotCol, vec3(1.0, 0.96, 0.88), smoothstep(0.62, 1.0, temp) * 0.88);
+        hotCol = mix(hotCol, vec3(0.84, 0.94, 1.0), clamp(doppler * 0.55, 0.0, 0.60));
 
-        float energyBoost = 1.42 + uEnergy * 0.78 + uPulseAmp * 0.58;
-        vec3 emit = hotCol * density * beam * energyBoost * 1.55;
+        float energyBoost = 1.65 + uEnergy * 0.75 + uPulseAmp * 0.55;
+        vec3 emit = hotCol * density * beam * energyBoost * 1.65;
         accumCol += emit * trans;
-        trans *= max(0.14, 1.0 - density * 0.68);
+        trans *= max(0.12, 1.0 - density * 0.72);
       }
     }
   }
 
-  // 仅在掠过光子球而未坠入视界的边缘光线处，点亮锋利如刀的爱因斯坦白金光子环（黑洞视界内部严格漆黑！）
+  // 逃逸光线被黑洞引力偏折后重新采样真实背景星空 -> 形成真实爱因斯坦环与背景扭曲弧！
+  float lensBlend = 0.0;
   if (!hitHorizon) {
-    float pRing = exp(-pow((minR - 1.48) * 14.5, 2.0)) * 2.15;
-    float outerHalo = exp(-max(0.0, minR - 1.48) * 1.65) * 0.28;
-    accumCol += vec3(1.0, 0.92, 0.76) * pRing * (0.9 + uEnergy * 0.6) * trans;
-    accumCol += vec3(1.0, 0.64, 0.26) * outerHalo * (0.8 + uEnergy * 0.4) * trans;
+    float pRing = exp(-pow((minR - 1.48) * 15.0, 2.0)) * 3.2;
+    float outerHalo = exp(-max(0.0, minR - 1.48) * 1.8) * 0.24;
+    accumCol += vec3(1.0, 0.92, 0.74) * pRing * (0.95 + uEnergy * 0.5) * trans;
+    accumCol += vec3(1.0, 0.62, 0.24) * outerHalo * trans;
+
+    // 引力偏折角越明显，越把偏折后的真实星空覆盖到未偏折背景之上
+    float deflect = 1.0 - clamp(dot(dir, rd), -1.0, 1.0);
+    lensBlend = smoothstep(0.002, 0.06, deflect) * smoothstep(9.5, 4.2, minR);
+    vec3 lensedSky = sampleLensedBg(dir);
+    accumCol += lensedSky * trans * lensBlend;
   }
 
-  vec3 finalCol = acesTone(accumCol);
-  float glowAlpha = clamp(max(finalCol.r, max(finalCol.g, finalCol.b)) * 1.4, 0.0, 1.0);
-  float alpha = (hitHorizon ? 1.0 : glowAlpha) * uOpacity;
+  float diskAlpha = clamp(1.0 - trans, 0.0, 1.0);
+  float glowAlpha = clamp(max(accumCol.r, max(accumCol.g, accumCol.b)) * 0.85, 0.0, 1.0);
+  float alpha = (hitHorizon ? 1.0 : max(max(diskAlpha, lensBlend), glowAlpha)) * uOpacity;
   if (alpha <= 0.004) discard;
 
-  fragColor = vec4(finalCol * uOpacity, alpha);
+  // 写入真实事件视界深度（仅实体黑洞圆心写入，使前景星球/粒子自然排布）
+  vec4 clipCenter = uViewProj * vec4(uBhPos, 1.0);
+  gl_FragDepth = hitHorizon ? clamp((clipCenter.z / clipCenter.w) * 0.5 + 0.5, 0.0, 0.9999) : 0.9998;
+  fragColor = vec4(accumCol * uOpacity, alpha);
 }
 `;
 
-// ==================== 通道 1C：《流浪地球2》级 3D GPU 行星 + 行星发动机重聚变光柱 + 真实土星环本影 ====================
+// 通道 3：真 3D 物理写实 GPU 行星（写入精确 gl_FragDepth，供 3D 金属空间站硬件遮挡！输出线性 HDR）
 const PLANET_FRAG = `#version 300 es
 precision highp float;
 in vec2 vUv;
@@ -766,8 +904,10 @@ uniform vec3 uCamEye;
 uniform vec3 uCamRight;
 uniform vec3 uCamUp;
 uniform vec3 uCamFwd;
+uniform mat4 uViewProj;
 uniform vec3 uSunDir;
 uniform float uAspect;
+uniform float uTanHalfFov;
 uniform float uTime;
 uniform vec3 uPlanetPos;
 uniform float uPlanetRadius;
@@ -819,16 +959,11 @@ vec2 intersectSphere(vec3 ro, vec3 rd, float rad) {
   return vec2(-b - h, -b + h);
 }
 
-vec3 acesTone(vec3 x) {
-  return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
-}
-
-// 评估《流浪地球2》重聚变行星发动机离子光柱（从地表直冲太空的万丈蓝白光焰）
+// 《流浪地球2》重聚变行星发动机蓝白离子光柱（克制且真实的高能辐射，由 HDR Bloom 扩散光晕）
 vec3 evalEnginePlumes(vec3 ro, vec3 rd, float maxT, float spinAng, float power, float time) {
-  if (power <= 0.02) return vec3(0.0);
+  if (power <= 0.05) return vec3(0.0);
   float cs = cos(spinAng), sn = sin(spinAng);
 
-  // 5 座宏伟行星发动机在赤道与北纬的固定经纬度（随星球自转）
   vec3 dirs[5];
   dirs[0] = normalize(vec3(0.86, 0.34, 0.38));
   dirs[1] = normalize(vec3(-0.42, 0.48, 0.77));
@@ -837,14 +972,13 @@ vec3 evalEnginePlumes(vec3 ro, vec3 rd, float maxT, float spinAng, float power, 
   dirs[4] = normalize(vec3(0.15, -0.32, 0.93));
 
   vec3 accum = vec3(0.0);
-  float beamLen = 0.52 + power * 0.28; // 直冲大气层外 0.5~0.8 倍行星半径的巨型等离子柱
+  float beamLen = 0.38 + power * 0.22;
 
   for (int i = 0; i < 5; i++) {
     vec3 d0 = dirs[i];
     vec3 eDir = vec3(d0.x * cs - d0.z * sn, d0.y, d0.x * sn + d0.z * cs);
-    vec3 pStart = eDir * 0.99;
+    vec3 pStart = eDir * 0.992;
 
-    // 计算视线 (ro + t*rd) 与发动机轴线 (pStart + s*eDir) 的最短距离
     vec3 w0 = ro - pStart;
     float a = dot(rd, rd);
     float b = dot(rd, eDir);
@@ -855,32 +989,29 @@ vec3 evalEnginePlumes(vec3 ro, vec3 rd, float maxT, float spinAng, float power, 
 
     float tRay = clamp((b * e - c * d) / denom, 0.0, maxT);
     float sBeam = (a * e - b * d) / denom;
-    if (sBeam < -0.02 || sBeam > beamLen) continue;
+    if (sBeam < -0.015 || sBeam > beamLen) continue;
 
-    // 确认该点未被星球本体遮挡
     vec3 closestOnRay = ro + rd * tRay;
-    if (length(closestOnRay) < 0.995) continue;
+    if (length(closestOnRay) < 0.996) continue;
 
     vec3 closestOnBeam = pStart + eDir * max(0.0, sBeam);
     float dist = length(closestOnRay - closestOnBeam);
 
     float hNorm = clamp(sBeam / beamLen, 0.0, 1.0);
-    // 光柱基部粗壮、向上微扩散，带马赫环激波节（Mach Diamonds）
-    float width = 0.016 + hNorm * 0.038;
-    float mach = 0.78 + 0.22 * sin(hNorm * 34.0 - time * 14.0 + float(i) * 1.7);
-    float fade = (1.0 - smoothstep(0.15, 1.0, hNorm)) * smoothstep(-0.02, 0.03, sBeam);
+    float width = 0.011 + hNorm * 0.026;
+    float mach = 0.80 + 0.20 * sin(hNorm * 36.0 - time * 12.0 + float(i) * 1.7);
+    float fade = (1.0 - smoothstep(0.12, 1.0, hNorm)) * smoothstep(-0.015, 0.025, sBeam);
 
-    float core = exp(-pow(dist / (width * 0.42), 2.0)) * fade * mach;
-    float sheath = exp(-pow(dist / (width * 1.65), 2.0)) * fade * 0.55;
-    float baseFlash = exp(-length(closestOnRay - pStart) * 12.0) * 0.85;
+    float core = exp(-pow(dist / (width * 0.40), 2.0)) * fade * mach;
+    float sheath = exp(-pow(dist / (width * 1.55), 2.0)) * fade * 0.45;
+    float baseFlash = exp(-length(closestOnRay - pStart) * 14.0) * 0.72;
 
-    accum += vec3(0.92, 0.98, 1.0) * core * 2.2 * power;
-    accum += vec3(0.16, 0.66, 1.0) * (sheath + baseFlash) * 1.45 * power;
+    accum += vec3(0.92, 0.98, 1.0) * core * 3.4 * power;
+    accum += vec3(0.14, 0.62, 1.0) * (sheath + baseFlash) * 1.65 * power;
   }
   return accum;
 }
 
-// 评估 3D 土星级冰尘环（含精确行星本影投射）
 vec4 evalRing(vec3 ro, vec3 rd, vec3 sunDir, mat3 ringRot, vec3 ringCol) {
   vec3 rRo = ringRot * ro;
   vec3 rRd = ringRot * rd;
@@ -892,40 +1023,35 @@ vec4 evalRing(vec3 ro, vec3 rd, vec3 sunDir, mat3 ringRot, vec3 ringCol) {
   float rad = length(hitL.xz);
   if (rad < 1.32 || rad > 2.42) return vec4(0.0);
 
-  // 多层真实环带结构：C环(1.32-1.56) + B环(1.56-1.96) + 卡西尼环缝(1.96-2.04) + A环(2.04-2.42) + 恩克环缝
-  float cRing = smoothstep(1.32, 1.38, rad) * (1.0 - smoothstep(1.53, 1.57, rad)) * 0.32;
-  float bRing = smoothstep(1.55, 1.60, rad) * (1.0 - smoothstep(1.93, 1.97, rad)) * 0.86;
-  float aRing = smoothstep(2.03, 2.07, rad) * (1.0 - smoothstep(2.36, 2.42, rad)) * 0.64;
+  float cRing = smoothstep(1.32, 1.38, rad) * (1.0 - smoothstep(1.53, 1.57, rad)) * 0.28;
+  float bRing = smoothstep(1.55, 1.60, rad) * (1.0 - smoothstep(1.93, 1.97, rad)) * 0.84;
+  float aRing = smoothstep(2.03, 2.07, rad) * (1.0 - smoothstep(2.36, 2.42, rad)) * 0.60;
   float encke = 1.0 - exp(-pow((rad - 2.29) * 55.0, 2.0)) * 0.85;
-  float micro = 0.72 + 0.28 * sin(rad * 115.0) * cos(rad * 43.0);
+  float micro = 0.74 + 0.26 * sin(rad * 120.0) * cos(rad * 43.0);
   float dens = (cRing + bRing + aRing) * encke * micro;
   if (dens <= 0.01) return vec4(0.0);
 
-  // 精确 3D 行星本影射线测试（从环面交点向太阳发射阴影射线）
   vec3 hitWorld = ro + rd * t;
   vec2 sh = intersectSphere(hitWorld, sunDir, 1.0);
   float shadow = 1.0;
   if (sh.x > 0.0) {
-    // 软化本影边缘
     vec3 missP = hitWorld + sunDir * max(0.0, -dot(hitWorld, sunDir));
-    shadow = smoothstep(0.96, 1.04, length(missP)) * 0.94 + 0.06;
+    shadow = smoothstep(0.96, 1.04, length(missP)) * 0.96 + 0.04;
   }
 
-  vec3 col = ringCol * (0.85 + 0.25 * sin(rad * 19.0)) * shadow;
+  vec3 col = ringCol * (0.90 + 0.22 * sin(rad * 19.0)) * shadow * 1.15;
   return vec4(col * dens, clamp(dens, 0.0, 0.92));
 }
 
 void main() {
   vec2 ndc = vUv * 2.0 - 1.0;
-  float tanHalf = 0.4244748;
-  vec3 rd = normalize(uCamFwd + uCamRight * (ndc.x * uAspect * tanHalf) + uCamUp * (ndc.y * tanHalf));
+  vec3 rd = normalize(uCamFwd + uCamRight * (ndc.x * uAspect * uTanHalfFov) + uCamUp * (ndc.y * uTanHalfFov));
 
   vec3 ro = (uCamEye - uPlanetPos) / max(0.001, uPlanetRadius);
   vec3 sunDir = normalize(uSunDir);
 
-  // 环面倾斜矩阵
-  float tiltX = 0.26;
-  float tiltZ = -0.22;
+  float tiltX = 0.24;
+  float tiltZ = -0.20;
   float cx = cos(tiltX), sx = sin(tiltX);
   float cz = cos(tiltZ), sz = sin(tiltZ);
   mat3 ringRot = mat3(
@@ -934,7 +1060,7 @@ void main() {
     sz * sx, cz * sx, cx
   );
 
-  vec2 hitAtmo = intersectSphere(ro, rd, 1.15);
+  vec2 hitAtmo = intersectSphere(ro, rd, 1.13);
   vec2 hitPlanet = intersectSphere(ro, rd, 1.0);
 
   float ringT = -1.0;
@@ -951,58 +1077,53 @@ void main() {
     }
   }
 
-  // 快速剔除：既不命中大气层、也不命中行星环、也不靠近发动机光柱范围
-  vec2 hitOuter = intersectSphere(ro, rd, 1.85);
+  vec2 hitOuter = intersectSphere(ro, rd, 1.72);
   if (hitAtmo.y < 0.0 && ringSample.a <= 0.005 && hitOuter.y < 0.0) discard;
 
-  float spinAng = uTime * 0.055 + uSeed;
+  float spinAng = uTime * 0.032 + uSeed;
   vec3 col = vec3(0.0);
   float alpha = 0.0;
+  float depthWorldT = -1.0;
 
-  // 1) 后半段行星环（位于星球背面）
   bool ringBehind = (ringT > 0.0 && ringSample.a > 0.005) && (hitPlanet.x < 0.0 || ringT > hitPlanet.x);
   if (ringBehind) {
     col = ringSample.rgb;
     alpha = ringSample.a;
+    if (ringSample.a > 0.35) depthWorldT = ringT * uPlanetRadius;
   }
 
-  // 2) 星球本体着色
   float maxPlumeT = hitPlanet.x > 0.0 ? hitPlanet.x : (hitOuter.y > 0.0 ? hitOuter.y : 20.0);
   if (hitPlanet.x > 0.0) {
+    depthWorldT = hitPlanet.x * uPlanetRadius;
     vec3 p = ro + rd * hitPlanet.x;
     vec3 N = normalize(p);
     float cs = cos(-spinAng), sn = sin(-spinAng);
     vec3 loc = vec3(N.x * cs - N.z * sn, N.y, N.x * sn + N.z * cs);
 
-    // 大陆/海洋 + 气旋云带程序化高细节地表
-    float cont = fbm(loc * 3.1 + vec3(uSeed * 0.37));
-    float detail = fbm(loc * 9.5 + vec3(cont * 1.2));
+    float cont = fbm(loc * 3.2 + vec3(uSeed * 0.37));
+    float detail = fbm(loc * 10.5 + vec3(cont * 1.25));
     float isLand = smoothstep(0.49, 0.56, cont + (detail - 0.5) * 0.22);
 
-    // 动态纬向风带与高空卷云
-    vec3 cloudPos = vec3(loc.x * 4.2 + uTime * 0.025, loc.y * 6.8, loc.z * 4.2 - uTime * 0.018);
-    float clouds = smoothstep(0.46, 0.76, fbm(cloudPos + vec3(detail * 0.85)));
+    vec3 cloudPos = vec3(loc.x * 4.4 + uTime * 0.015, loc.y * 6.8, loc.z * 4.4 - uTime * 0.012);
+    float clouds = smoothstep(0.47, 0.78, fbm(cloudPos + vec3(detail * 0.85)));
 
-    vec3 oceanCol = uColorMid * 0.42;
-    vec3 landCol = mix(uColorMid * 0.88, uColorLit * 0.96, clamp(detail * 1.35, 0.0, 1.0));
-    vec3 iceCap = vec3(0.90, 0.94, 0.98) * smoothstep(0.72, 0.92, abs(loc.y));
+    vec3 oceanCol = uColorMid * 0.32;
+    vec3 landCol = mix(uColorMid * 0.78, uColorLit * 0.94, clamp(detail * 1.35, 0.0, 1.0));
+    vec3 iceCap = vec3(0.92, 0.95, 0.99) * smoothstep(0.74, 0.92, abs(loc.y));
     vec3 surfCol = mix(oceanCol, landCol, isLand);
-    surfCol = mix(surfCol, vec3(0.92, 0.95, 0.99), clamp(iceCap.r, 0.0, 0.85));
+    surfCol = mix(surfCol, vec3(0.94, 0.97, 1.0), clamp(iceCap.r, 0.0, 0.85));
 
     float NdotL = dot(N, sunDir);
-    float diff = smoothstep(-0.08, 0.16, NdotL) * max(0.0, NdotL * 0.92 + 0.08);
-    float cloudDiff = smoothstep(-0.06, 0.22, NdotL) * max(0.0, NdotL);
+    float diff = smoothstep(-0.07, 0.14, NdotL) * max(0.0, NdotL * 0.96 + 0.04);
+    float cloudDiff = smoothstep(-0.05, 0.20, NdotL) * max(0.0, NdotL);
 
-    // 海洋太阳镜面高光（《流浪地球2》轨道俯拍质感）
     vec3 H = normalize(sunDir - rd);
-    float spec = pow(max(dot(N, H), 0.0), 48.0) * (1.0 - isLand) * (1.0 - clouds) * max(0.0, NdotL);
+    float spec = pow(max(dot(N, H), 0.0), 64.0) * (1.0 - isLand) * (1.0 - clouds) * max(0.0, NdotL);
 
-    // 夜面人类地下城与环带城市微光（只在背光暗面显现！）
-    float nightMask = smoothstep(0.06, -0.18, NdotL);
-    float cityNoise = pow(vnoise(loc * 34.0) * vnoise(loc * 16.0 + 4.1), 2.2);
-    float cities = smoothstep(0.24, 0.52, cityNoise) * isLand * (1.0 - clouds * 0.72) * nightMask;
+    float nightMask = smoothstep(0.05, -0.18, NdotL);
+    float cityNoise = pow(vnoise(loc * 36.0) * vnoise(loc * 17.0 + 4.1), 2.2);
+    float cities = smoothstep(0.25, 0.52, cityNoise) * isLand * (1.0 - clouds * 0.72) * nightMask;
 
-    // 环面投射在星球上的柔和阴影
     float ringShadow = 1.0;
     if (uHasRing > 0.5) {
       vec3 rP = ringRot * p;
@@ -1011,64 +1132,206 @@ void main() {
         float st = -rP.y / rS.y;
         if (st > 0.0) {
           float sRad = length((rP + rS * st).xz);
-          if (sRad > 1.55 && sRad < 2.38 && abs(sRad - 2.00) > 0.03) {
-            ringShadow = 0.52;
-          }
+          if (sRad > 1.55 && sRad < 2.38 && abs(sRad - 2.00) > 0.03) ringShadow = 0.45;
         }
       }
     }
 
-    vec3 litBody = surfCol * (diff * ringShadow + 0.012);
-    litBody += vec3(0.95, 0.97, 1.0) * clouds * (cloudDiff * 0.95 * ringShadow + 0.008);
-    litBody += vec3(1.0, 0.94, 0.82) * spec * 0.75 * ringShadow;
-    litBody += vec3(1.0, 0.76, 0.38) * cities * 1.45;
+    // 真实高反差太阳照度（深邃海洋 + 锐利白云立体层次 + 漆黑夜面与点点城市微光）
+    vec3 litBody = surfCol * (diff * 1.08 * ringShadow + 0.003);
+    litBody += vec3(0.96, 0.98, 1.0) * clouds * (cloudDiff * 1.18 * ringShadow + 0.002);
+    litBody += vec3(1.0, 0.95, 0.85) * spec * 1.25 * ringShadow;
+    litBody += vec3(1.0, 0.72, 0.30) * cities * 2.15;
 
-    // 晨昏线琥珀色大气散射余晖 + 边缘瑞利蓝光
-    float fresnel = pow(1.0 - max(dot(N, -rd), 0.0), 3.6);
-    float twilight = exp(-pow((NdotL + 0.02) * 5.8, 2.0));
-    litBody += uAtmoCol * fresnel * (0.28 + 1.15 * smoothstep(-0.22, 0.45, NdotL));
-    litBody += vec3(1.0, 0.48, 0.18) * twilight * fresnel * 0.65;
+    float fresnel = pow(1.0 - max(dot(N, -rd), 0.0), 3.8);
+    float twilight = exp(-pow((NdotL + 0.02) * 6.2, 2.0));
+    litBody += uAtmoCol * fresnel * (0.18 + 1.45 * smoothstep(-0.20, 0.45, NdotL));
+    litBody += vec3(1.0, 0.44, 0.16) * twilight * fresnel * 0.85;
 
     col = litBody;
     alpha = 1.0;
   }
 
-  // 3) 大气层外缘物理瑞利散射光晕（包裹星球边缘的湛蓝薄纱）
   if (hitAtmo.y > 0.0) {
     float tMid = hitPlanet.x > 0.0 ? (max(0.0, hitAtmo.x) + hitPlanet.x) * 0.5 : (max(0.0, hitAtmo.x) + hitAtmo.y) * 0.5;
     vec3 aPos = ro + rd * tMid;
     float rimDist = length(aPos);
-    float shell = exp(-max(0.0, rimDist - 1.0) * 16.5);
-    float sunSide = smoothstep(-0.35, 0.55, dot(normalize(aPos), sunDir));
-    float atmoAlpha = shell * (0.16 + 0.72 * sunSide) * (hitPlanet.x > 0.0 ? 0.35 : 0.88);
-    col += uAtmoCol * atmoAlpha * 1.15;
+    float shell = exp(-max(0.0, rimDist - 1.0) * 18.0);
+    float sunSide = smoothstep(-0.32, 0.55, dot(normalize(aPos), sunDir));
+    float atmoAlpha = shell * (0.10 + 0.82 * sunSide) * (hitPlanet.x > 0.0 ? 0.30 : 0.90);
+    col += uAtmoCol * atmoAlpha * 1.55;
     alpha = max(alpha, clamp(atmoAlpha, 0.0, 1.0));
   }
 
-  // 4) 《流浪地球2》行星发动机重聚变蓝色等离子光柱
   vec3 plumes = evalEnginePlumes(ro, rd, maxPlumeT, spinAng, uEnginePower, uTime);
   col += plumes;
-  alpha = max(alpha, clamp(max(plumes.r, max(plumes.g, plumes.b)) * 1.2, 0.0, 1.0));
+  alpha = max(alpha, clamp(max(plumes.r, max(plumes.g, plumes.b)) * 0.85, 0.0, 1.0));
 
-  // 5) 前半段行星环（横跨星球受光面与夜面）
   bool ringFront = (ringT > 0.0 && ringSample.a > 0.005) && (hitPlanet.x < 0.0 || ringT < hitPlanet.x);
   if (ringFront) {
     col = col * (1.0 - ringSample.a) + ringSample.rgb;
     alpha = max(alpha, ringSample.a);
+    if (ringSample.a > 0.35 && (depthWorldT < 0.0 || ringT * uPlanetRadius < depthWorldT)) {
+      depthWorldT = ringT * uPlanetRadius;
+    }
   }
 
   if (alpha <= 0.004) discard;
-  vec3 tone = acesTone(col);
-  fragColor = vec4(tone, clamp(alpha, 0.0, 1.0));
+
+  // 写入精确硬件深度！让 3D 金属空间站绕到行星背后时被行星地平线真实遮挡
+  if (depthWorldT > 0.0) {
+    vec3 worldHit = uCamEye + rd * depthWorldT;
+    vec4 clipHit = uViewProj * vec4(worldHit, 1.0);
+    gl_FragDepth = clamp((clipHit.z / clipHit.w) * 0.5 + 0.5, 0.0, 0.9999);
+  } else {
+    gl_FragDepth = 0.9999;
+  }
+
+  fragColor = vec4(col, clamp(alpha, 0.0, 1.0));
 }
 `;
 
-// 通道 2：3D 差动自转星系 / 宇宙长城 / 深空星海（含 JWST 六芒星衍射星芒）
+// 通道 4：真 3D 程序化金属空间站 PBR 着色器（GGX 太阳翼反光 + 解析行星本影遮阳 + 行星反照光 + 硬件深度遮挡）
+const STATION_VERT = `#version 300 es
+precision highp float;
+layout(location = 0) in vec3 aPos;
+layout(location = 1) in vec3 aNormal;
+layout(location = 2) in vec2 aMeta; // x=matId, y=groupFlag (1/-1 为反向旋转双离心重力环)
+
+uniform mat4 uViewProj;
+uniform mat4 uModel;
+uniform float uTime;
+
+out vec3 vWorldPos;
+out vec3 vWorldNormal;
+out float vMatId;
+
+void main() {
+  vec3 lp = aPos;
+  vec3 ln = aNormal;
+
+  // 双离心重力环绕主轴 X 实时反向旋转
+  if (abs(aMeta.y) > 0.5) {
+    float ang = uTime * 0.55 * aMeta.y;
+    float ca = cos(ang), sa = sin(ang);
+    lp = vec3(lp.x, lp.y * ca - lp.z * sa, lp.y * sa + lp.z * ca);
+    ln = vec3(ln.x, ln.y * ca - ln.z * sa, ln.y * sa + ln.z * ca);
+  }
+
+  vec4 world = uModel * vec4(lp, 1.0);
+  vWorldPos = world.xyz;
+  vWorldNormal = normalize(mat3(uModel) * ln);
+  vMatId = aMeta.x;
+  gl_Position = uViewProj * world;
+}
+`;
+
+const STATION_FRAG = `#version 300 es
+precision highp float;
+in vec3 vWorldPos;
+in vec3 vWorldNormal;
+in float vMatId;
+
+uniform vec3 uCamEye;
+uniform vec3 uSunDir;
+uniform vec3 uPlanetPos;
+uniform float uPlanetRadius;
+uniform vec3 uPlanetAtmo;
+uniform vec3 uStatusColor;
+uniform float uSignalPulse;
+uniform float uTime;
+out vec4 fragColor;
+
+// 简化 GGX 高光项（真实金属太阳翼与隔热箔反光）
+float ggxSpec(vec3 N, vec3 V, vec3 L, float rough) {
+  vec3 H = normalize(V + L);
+  float NdotH = max(dot(N, H), 0.0);
+  float a = rough * rough;
+  float a2 = a * a;
+  float denom = NdotH * NdotH * (a2 - 1.0) + 1.0;
+  return a2 / max(0.0008, 3.1415926 * denom * denom);
+}
+
+// 解析球体本影遮阳：空间站绕到行星背后进入本影后，太阳直射熄灭！
+float planetSunVisibility(vec3 pos, vec3 sunDir, vec3 planetPos, float planetR) {
+  if (planetR <= 0.001) return 1.0;
+  vec3 rel = pos - planetPos;
+  float proj = dot(rel, sunDir);
+  if (proj > 0.0) return 1.0; // 在行星向阳侧，完全受光
+  vec3 perp = rel - sunDir * proj;
+  float dist = length(perp);
+  // 真实半影软边过渡（空间站从行星漆黑本影转出时，太阳翼先亮起一线金白强光！）
+  return smoothstep(planetR * 0.96, planetR * 1.06, dist);
+}
+
+void main() {
+  vec3 N = normalize(vWorldNormal);
+  vec3 V = normalize(uCamEye - vWorldPos);
+  vec3 L = normalize(uSunDir);
+
+  float sunVis = planetSunVisibility(vWorldPos, L, uPlanetPos, uPlanetRadius);
+  float NdotL = max(dot(N, L), 0.0);
+
+  // 来自下方明亮行星云层的天蓝反照光（Earthshine / Planet Albedo Bounce）
+  vec3 toPlanet = normalize(uPlanetPos - vWorldPos);
+  float planetLitSide = smoothstep(-0.35, 0.55, dot(-toPlanet, L));
+  float bounce = max(dot(N, toPlanet), 0.0) * (0.14 + 0.34 * planetLitSide);
+
+  vec3 baseCol;
+  float rough;
+  float metal;
+  vec3 emissive = vec3(0.0);
+
+  if (vMatId < 0.5) {
+    // 0: 白色多层隔热舱体（NASA/UEG 空间站白陶瓷隔热层）
+    baseCol = vec3(0.86, 0.89, 0.93);
+    rough = 0.42;
+    metal = 0.15;
+  } else if (vMatId < 1.5) {
+    // 1: 深钛合金桁架
+    baseCol = vec3(0.28, 0.32, 0.38);
+    rough = 0.36;
+    metal = 0.78;
+  } else if (vMatId < 2.5) {
+    // 2: 金蓝光伏太阳翼（高镜面反光，受光时触发物理 Bloom 闪烁）
+    baseCol = vec3(0.22, 0.34, 0.56);
+    rough = 0.16;
+    metal = 0.92;
+  } else if (vMatId < 3.5) {
+    // 3: 居住舱暖白观察窗（进入行星漆黑本影时清晰可见的微弱暖灯）
+    baseCol = vec3(0.82, 0.85, 0.90);
+    rough = 0.25;
+    metal = 0.20;
+    emissive = vec3(1.0, 0.78, 0.44) * (1.25 + 0.35 * (1.0 - sunVis));
+  } else {
+    // 4: 高增益定向通信天线（响应真实 AI 活跃与跨 AI 委派脉冲）
+    baseCol = vec3(0.74, 0.78, 0.84);
+    rough = 0.28;
+    metal = 0.65;
+    float beacon = 0.35 + 0.65 * (0.5 + 0.5 * sin(uTime * 5.2));
+    emissive = uStatusColor * (0.85 + uSignalPulse * 2.8) * beacon;
+  }
+
+  // 太阳硬直射光 + GGX 金属镜面反光
+  vec3 sunCol = vec3(1.0, 0.96, 0.90) * 2.35 * sunVis;
+  vec3 diff = baseCol * (1.0 - metal * 0.65) * NdotL * sunCol;
+  vec3 specTint = mix(vec3(0.08), vMatId > 1.5 && vMatId < 2.5 ? vec3(1.0, 0.84, 0.58) : baseCol, metal);
+  vec3 spec = specTint * ggxSpec(N, V, L, rough) * NdotL * sunCol * (vMatId > 1.5 && vMatId < 2.5 ? 2.4 : 0.85);
+
+  // 行星反照补光 + 极微弱宇宙背景环境光
+  vec3 env = baseCol * (uPlanetAtmo * bounce * 0.55 + vec3(0.008, 0.012, 0.020));
+
+  vec3 col = diff + spec + env + emissive;
+  fragColor = vec4(col, 1.0);
+}
+`;
+
+// 通道 5：3D 星系粒子与深空星海（输出线性 HDR，不单独压缩色阶）
 const STAR_VERT = `#version 300 es
 precision highp float;
 layout(location = 0) in vec3 aPos;
 layout(location = 1) in vec3 aTint;
-layout(location = 2) in vec3 aMeta; // x=size(>100为六芒星芒), y=alpha, z=omega
+layout(location = 2) in vec3 aMeta;
 
 uniform mat4 uViewProj;
 uniform mat4 uModel;
@@ -1079,7 +1342,7 @@ uniform float uPulseRadius;
 uniform float uPulseAmp;
 
 out vec4 vColor;
-out float vMode; // 0=普通恒星, 1=柔和体积星云, 2=JWST六芒星衍射亮星
+out float vMode;
 
 void main() {
   float ang = uTime * aMeta.z;
@@ -1098,12 +1361,11 @@ void main() {
   float invW = max(0.6, clip.w);
   float scale = (rawSize * uPixelRatio * 18.0) / invW;
   gl_PointSize = isSpiked
-    ? clamp(scale * 1.45, 10.0, 64.0)
-    : clamp(scale * (1.0 + wave * 0.45), 1.15, 76.0);
+    ? clamp(scale * 1.35, 9.0, 54.0)
+    : clamp(scale * (1.0 + wave * 0.35), 1.1, 68.0);
 
-  float twinkle = 0.85 + 0.15 * sin(uTime * 2.6 + aPos.x * 19.0 + aPos.z * 23.0);
-  vec3 rgb = mix(aTint, vec3(0.68, 0.96, 1.0), wave * 0.55);
-  float alpha = aMeta.y * uBrightness * twinkle * (1.0 + wave * 1.1);
+  vec3 rgb = mix(aTint, vec3(0.72, 0.94, 1.0), wave * 0.45);
+  float alpha = aMeta.y * uBrightness * (1.0 + wave * 0.9);
 
   vColor = vec4(rgb, alpha);
   vMode = isSpiked ? 2.0 : (rawSize >= 7.5 ? 1.0 : 0.0);
@@ -1123,32 +1385,26 @@ void main() {
 
   float shape;
   if (vMode > 1.5) {
-    // JWST 标志性 6 尖光学衍射星芒 + 水平微副芒 + 珠宝核心
-    float core = exp(-r2 * 42.0) * 1.35;
-    float halo = exp(-r2 * 7.5) * 0.34;
-    // 三个对称轴向：0°, 60°, 120°
-    float s1 = exp(-abs(q.y) * 28.0) * exp(-abs(q.x) * 2.6);
+    float core = exp(-r2 * 44.0) * 1.4;
+    float halo = exp(-r2 * 8.0) * 0.28;
+    float s1 = exp(-abs(q.y) * 30.0) * exp(-abs(q.x) * 2.8);
     vec2 q60 = vec2(q.x * 0.5 - q.y * 0.866025, q.x * 0.866025 + q.y * 0.5);
-    float s2 = exp(-abs(q60.y) * 28.0) * exp(-abs(q60.x) * 2.6);
+    float s2 = exp(-abs(q60.y) * 30.0) * exp(-abs(q60.x) * 2.8);
     vec2 q120 = vec2(q.x * 0.5 + q.y * 0.866025, -q.x * 0.866025 + q.y * 0.5);
-    float s3 = exp(-abs(q120.y) * 28.0) * exp(-abs(q120.x) * 2.6);
-    float spikes = (s1 + s2 + s3) * 0.58 * (1.0 - r2);
-    shape = core + halo + spikes;
+    float s3 = exp(-abs(q120.y) * 30.0) * exp(-abs(q120.x) * 2.8);
+    shape = core + halo + (s1 + s2 + s3) * 0.48 * (1.0 - r2);
   } else if (vMode > 0.5) {
-    shape = pow(1.0 - r2, 2.4);
+    shape = pow(1.0 - r2, 2.5);
   } else {
-    float core = exp(-r2 * 8.5);
-    float halo = exp(-r2 * 2.4) * 0.36;
-    shape = core + halo;
+    shape = exp(-r2 * 9.0) + exp(-r2 * 2.6) * 0.28;
   }
 
   vec3 col = vColor.rgb * shape * vColor.a;
-  col = col / (1.0 + col * 0.42);
   fragColor = vec4(col, shape * vColor.a);
 }
 `;
 
-// 通道 3：3D 空间真实哈勃影像柔和融合面片
+// 通道 6：3D 空间真实哈勃影像面片（转线性空间，与星系粒子共享同一模型矩阵）
 const PLATE_VERT = `#version 300 es
 precision highp float;
 uniform mat4 uViewProj;
@@ -1174,10 +1430,93 @@ void main() {
   float rad = length(d);
   if (rad > 1.0) discard;
   vec4 tex = texture(uTex, vUv);
+  vec3 lin = pow(max(tex.rgb - vec3(0.015), vec3(0.0)), vec3(2.05));
   float vig = 1.0 - smoothstep(0.45, 0.98, rad);
-  float lum = max(tex.r, max(tex.g, tex.b));
-  float a = tex.a * vig * smoothstep(0.02, 0.22, lum) * uOpacity;
-  fragColor = vec4(tex.rgb * a, a);
+  float lum = max(lin.r, max(lin.g, lin.b));
+  float a = tex.a * vig * smoothstep(0.008, 0.16, lum) * uOpacity;
+  fragColor = vec4(lin * a * 1.45, a);
+}
+`;
+
+// ==================== 统一电影级后处理着色器（高亮提取 -> 可分离高斯 Bloom -> 单次 ACES + 胶片质感） ====================
+
+const BLOOM_EXTRACT_FRAG = `#version 300 es
+precision highp float;
+in vec2 vUv;
+uniform sampler2D uScene;
+out vec4 fragColor;
+void main() {
+  vec3 c = texture(uScene, vUv).rgb;
+  float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
+  float soft = smoothstep(0.75, 2.2, lum);
+  fragColor = vec4(c * soft, 1.0);
+}
+`;
+
+const BLOOM_BLUR_FRAG = `#version 300 es
+precision highp float;
+in vec2 vUv;
+uniform sampler2D uTex;
+uniform vec2 uDir; // (1/w, 0) 或 (0, 1/h)
+out vec4 fragColor;
+void main() {
+  float w[5] = float[5](0.227027, 0.1945946, 0.1216216, 0.054054, 0.016216);
+  vec3 sum = texture(uTex, vUv).rgb * w[0];
+  for (int i = 1; i < 5; i++) {
+    vec2 off = uDir * float(i) * 1.75;
+    sum += texture(uTex, vUv + off).rgb * w[i];
+    sum += texture(uTex, vUv - off).rgb * w[i];
+  }
+  fragColor = vec4(sum, 1.0);
+}
+`;
+
+const COMPOSITE_FRAG = `#version 300 es
+precision highp float;
+in vec2 vUv;
+uniform sampler2D uScene;
+uniform sampler2D uBloom;
+uniform float uExposure;
+uniform float uBloomStrength;
+uniform float uTime;
+out vec4 fragColor;
+
+float hash12(vec2 p) {
+  vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
+}
+
+vec3 acesFilmic(vec3 x) {
+  return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+}
+
+void main() {
+  vec2 ndc = vUv * 2.0 - 1.0;
+  float r2 = dot(ndc, ndc);
+
+  // 极克制的 IMAX 70mm 镜头边缘色散（仅在画面最外缘隐约可见）
+  vec2 caOff = ndc * 0.0011 * r2;
+  vec3 sceneCol = vec3(
+    texture(uScene, vUv + caOff).r,
+    texture(uScene, vUv).g,
+    texture(uScene, vUv - caOff).b
+  );
+  vec3 bloomCol = texture(uBloom, vUv).rgb;
+
+  // 统一线性 HDR 合并 + 相机动态曝光 + 全局单次 ACES 色调映射
+  vec3 hdr = (sceneCol + bloomCol * uBloomStrength) * uExposure;
+  vec3 mapped = acesFilmic(hdr);
+
+  // 线性 -> sRGB 伽马校正
+  vec3 srgb = pow(max(mapped, vec3(0.0)), vec3(1.0 / 2.2));
+
+  // 自然摄影机暗角 + 极细 70mm 胶片颗粒
+  float vig = 1.0 - r2 * 0.14;
+  float grain = (hash12(gl_FragCoord.xy + fract(uTime * 13.7) * 100.0) - 0.5) * 0.015;
+  srgb = clamp(srgb * vig + grain, 0.0, 1.0);
+
+  fragColor = vec4(srgb, 1.0);
 }
 `;
 
@@ -1211,11 +1550,17 @@ function linkProgram(gl, vsSrc, fsSrc) {
 export class CosmicRenderer {
   constructor(gl) {
     this.gl = gl;
-    this.skyProg = linkProgram(gl, SKY_VERT, SKY_FRAG);
-    this.gargantuaProg = linkProgram(gl, SKY_VERT, GARGANTUA_FRAG);
-    this.planetProg = linkProgram(gl, SKY_VERT, PLANET_FRAG);
+    this.hasFloatRT = Boolean(gl.getExtension("EXT_color_buffer_float"));
+
+    this.skyProg = linkProgram(gl, FULLSCREEN_VERT, SKY_FRAG);
+    this.gargantuaProg = linkProgram(gl, FULLSCREEN_VERT, GARGANTUA_FRAG);
+    this.planetProg = linkProgram(gl, FULLSCREEN_VERT, PLANET_FRAG);
+    this.stationProg = linkProgram(gl, STATION_VERT, STATION_FRAG);
     this.starProg = linkProgram(gl, STAR_VERT, STAR_FRAG);
     this.plateProg = linkProgram(gl, PLATE_VERT, PLATE_FRAG);
+    this.extractProg = linkProgram(gl, FULLSCREEN_VERT, BLOOM_EXTRACT_FRAG);
+    this.blurProg = linkProgram(gl, FULLSCREEN_VERT, BLOOM_BLUR_FRAG);
+    this.compProg = linkProgram(gl, FULLSCREEN_VERT, COMPOSITE_FRAG);
 
     this.skyU = {
       camRight: gl.getUniformLocation(this.skyProg, "uCamRight"),
@@ -1223,9 +1568,10 @@ export class CosmicRenderer {
       camFwd: gl.getUniformLocation(this.skyProg, "uCamFwd"),
       sunDir: gl.getUniformLocation(this.skyProg, "uSunDir"),
       aspect: gl.getUniformLocation(this.skyProg, "uAspect"),
+      tanHalf: gl.getUniformLocation(this.skyProg, "uTanHalfFov"),
       time: gl.getUniformLocation(this.skyProg, "uTime"),
-      energy: gl.getUniformLocation(this.skyProg, "uEnergy"),
       warp: gl.getUniformLocation(this.skyProg, "uWarp"),
+      showSun: gl.getUniformLocation(this.skyProg, "uShowSun"),
       skyDeep: gl.getUniformLocation(this.skyProg, "uSkyDeep"),
       skyNebula: gl.getUniformLocation(this.skyProg, "uSkyNebula"),
       skyReady: gl.getUniformLocation(this.skyProg, "uSkyReady"),
@@ -1236,13 +1582,17 @@ export class CosmicRenderer {
       camRight: gl.getUniformLocation(this.gargantuaProg, "uCamRight"),
       camUp: gl.getUniformLocation(this.gargantuaProg, "uCamUp"),
       camFwd: gl.getUniformLocation(this.gargantuaProg, "uCamFwd"),
+      vp: gl.getUniformLocation(this.gargantuaProg, "uViewProj"),
       aspect: gl.getUniformLocation(this.gargantuaProg, "uAspect"),
+      tanHalf: gl.getUniformLocation(this.gargantuaProg, "uTanHalfFov"),
       time: gl.getUniformLocation(this.gargantuaProg, "uTime"),
       bhPos: gl.getUniformLocation(this.gargantuaProg, "uBhPos"),
       bhRadius: gl.getUniformLocation(this.gargantuaProg, "uBhRadius"),
       energy: gl.getUniformLocation(this.gargantuaProg, "uEnergy"),
       pulseAmp: gl.getUniformLocation(this.gargantuaProg, "uPulseAmp"),
       opacity: gl.getUniformLocation(this.gargantuaProg, "uOpacity"),
+      skyDeep: gl.getUniformLocation(this.gargantuaProg, "uSkyDeep"),
+      skyReady: gl.getUniformLocation(this.gargantuaProg, "uSkyReady"),
     };
 
     this.plU = {
@@ -1250,8 +1600,10 @@ export class CosmicRenderer {
       camRight: gl.getUniformLocation(this.planetProg, "uCamRight"),
       camUp: gl.getUniformLocation(this.planetProg, "uCamUp"),
       camFwd: gl.getUniformLocation(this.planetProg, "uCamFwd"),
+      vp: gl.getUniformLocation(this.planetProg, "uViewProj"),
       sunDir: gl.getUniformLocation(this.planetProg, "uSunDir"),
       aspect: gl.getUniformLocation(this.planetProg, "uAspect"),
+      tanHalf: gl.getUniformLocation(this.planetProg, "uTanHalfFov"),
       time: gl.getUniformLocation(this.planetProg, "uTime"),
       planetPos: gl.getUniformLocation(this.planetProg, "uPlanetPos"),
       planetRadius: gl.getUniformLocation(this.planetProg, "uPlanetRadius"),
@@ -1264,9 +1616,18 @@ export class CosmicRenderer {
       seed: gl.getUniformLocation(this.planetProg, "uSeed"),
     };
 
-    this.skyDeepTex = this._createSkyTex("/styles/bg_webb_deep.jpg");
-    this.skyNebulaTex = this._createSkyTex("/styles/bg_carina.jpg");
-    this._skyLoadedCount = 0;
+    this.stU = {
+      vp: gl.getUniformLocation(this.stationProg, "uViewProj"),
+      model: gl.getUniformLocation(this.stationProg, "uModel"),
+      time: gl.getUniformLocation(this.stationProg, "uTime"),
+      camEye: gl.getUniformLocation(this.stationProg, "uCamEye"),
+      sunDir: gl.getUniformLocation(this.stationProg, "uSunDir"),
+      planetPos: gl.getUniformLocation(this.stationProg, "uPlanetPos"),
+      planetRadius: gl.getUniformLocation(this.stationProg, "uPlanetRadius"),
+      planetAtmo: gl.getUniformLocation(this.stationProg, "uPlanetAtmo"),
+      statusColor: gl.getUniformLocation(this.stationProg, "uStatusColor"),
+      signalPulse: gl.getUniformLocation(this.stationProg, "uSignalPulse"),
+    };
 
     this.starU = {
       vp: gl.getUniformLocation(this.starProg, "uViewProj"),
@@ -1284,7 +1645,26 @@ export class CosmicRenderer {
       opacity: gl.getUniformLocation(this.plateProg, "uOpacity"),
     };
 
+    this.extU = { scene: gl.getUniformLocation(this.extractProg, "uScene") };
+    this.blurU = {
+      tex: gl.getUniformLocation(this.blurProg, "uTex"),
+      dir: gl.getUniformLocation(this.blurProg, "uDir"),
+    };
+    this.compU = {
+      scene: gl.getUniformLocation(this.compProg, "uScene"),
+      bloom: gl.getUniformLocation(this.compProg, "uBloom"),
+      exposure: gl.getUniformLocation(this.compProg, "uExposure"),
+      bloomStrength: gl.getUniformLocation(this.compProg, "uBloomStrength"),
+      time: gl.getUniformLocation(this.compProg, "uTime"),
+    };
+
+    this.skyDeepTex = this._createSkyTex("/styles/bg_webb_deep.jpg");
+    this.skyNebulaTex = this._createSkyTex("/styles/bg_carina.jpg");
+    this._skyLoadedCount = 0;
+
     this.emptyVao = gl.createVertexArray();
+
+    // 星空与星系 VAO
     this.starVao = gl.createVertexArray();
     this.starBuf = gl.createBuffer();
     gl.bindVertexArray(this.starVao);
@@ -1298,6 +1678,37 @@ export class CosmicRenderer {
     gl.vertexAttribPointer(2, 3, gl.FLOAT, false, stride, 24);
     gl.bindVertexArray(null);
 
+    // 真 3D 程序化金属空间站 VAO
+    const stData = buildStationMesh();
+    this.stationVertCount = stData.length / 8;
+    this.stationVao = gl.createVertexArray();
+    this.stationBuf = gl.createBuffer();
+    gl.bindVertexArray(this.stationVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.stationBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, stData, gl.STATIC_DRAW);
+    const stStride = 8 * 4;
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, stStride, 0);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 3, gl.FLOAT, false, stStride, 12);
+    gl.enableVertexAttribArray(2);
+    gl.vertexAttribPointer(2, 2, gl.FLOAT, false, stStride, 24);
+    gl.bindVertexArray(null);
+
+    // HDR 离屏帧缓冲与四通道物理 Bloom 缓冲
+    this.hdrReady = false;
+    this.rtW = 0;
+    this.rtH = 0;
+    this.bloomW = 0;
+    this.bloomH = 0;
+    this.sceneFbo = null;
+    this.sceneTex = null;
+    this.sceneDepthRb = null;
+    this.bloomFboA = null;
+    this.bloomTexA = null;
+    this.bloomFboB = null;
+    this.bloomTexB = null;
+
     this.textures = new Map();
     this.offsets = [];
     this.counts = [];
@@ -1305,6 +1716,128 @@ export class CosmicRenderer {
     this.webCount = 0;
     this.starOffset = 0;
     this.starCount = 0;
+  }
+
+  _makeRenderTex(w, h) {
+    const gl = this.gl;
+    const tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    const internal = this.hasFloatRT ? gl.RGBA16F : gl.RGBA8;
+    const type = this.hasFloatRT ? gl.HALF_FLOAT : gl.UNSIGNED_BYTE;
+    gl.texImage2D(gl.TEXTURE_2D, 0, internal, w, h, 0, gl.RGBA, type, null);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    return tex;
+  }
+
+  _ensureTargets(w, h) {
+    if (this.rtW === w && this.rtH === h && this.sceneFbo) return;
+    const gl = this.gl;
+    for (const f of [this.sceneFbo, this.bloomFboA, this.bloomFboB]) if (f) gl.deleteFramebuffer(f);
+    for (const t of [this.sceneTex, this.bloomTexA, this.bloomTexB]) if (t) gl.deleteTexture(t);
+    if (this.sceneDepthRb) gl.deleteRenderbuffer(this.sceneDepthRb);
+
+    this.rtW = w;
+    this.rtH = h;
+    this.bloomW = max(64, Math.floor(w / 4));
+    this.bloomH = max(64, Math.floor(h / 4));
+
+    this.sceneTex = this._makeRenderTex(w, h);
+    this.sceneDepthRb = gl.createRenderbuffer();
+    gl.bindRenderbuffer(gl.RENDERBUFFER, this.sceneDepthRb);
+    gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, w, h);
+
+    this.sceneFbo = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.sceneFbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.sceneTex, 0);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, this.sceneDepthRb);
+    const okScene = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+
+    this.bloomTexA = this._makeRenderTex(this.bloomW, this.bloomH);
+    this.bloomFboA = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.bloomFboA);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.bloomTexA, 0);
+    const okA = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+
+    this.bloomTexB = this._makeRenderTex(this.bloomW, this.bloomH);
+    this.bloomFboB = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.bloomFboB);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.bloomTexB, 0);
+    const okB = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    this.hdrReady = okScene && okA && okB;
+  }
+
+  /** 开启本帧统一线性 HDR + 真实深度缓冲渲染 */
+  beginFrame(pw, ph) {
+    const gl = this.gl;
+    this._ensureTargets(pw, ph);
+    if (this.hdrReady) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this.sceneFbo);
+    } else {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    }
+    gl.viewport(0, 0, pw, ph);
+    gl.depthMask(true);
+    gl.clearColor(0.0005, 0.0009, 0.0022, 1.0);
+    gl.clearDepth(1.0);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  }
+
+  /** 结束离屏渲染并执行：四通道物理 Bloom 泛光 -> 相机曝光 -> 全局单次 ACES -> sRGB 输出 */
+  endFrameAndComposite(pw, ph, exposure = 1.0, bloomStrength = 0.42, time = 0.0) {
+    const gl = this.gl;
+    if (!this.hdrReady) return;
+
+    gl.disable(gl.DEPTH_TEST);
+    gl.depthMask(false);
+    gl.disable(gl.BLEND);
+    gl.bindVertexArray(this.emptyVao);
+
+    // 1) 提取 HDR 亮部到 1/4 分辨率
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.bloomFboA);
+    gl.viewport(0, 0, this.bloomW, this.bloomH);
+    gl.useProgram(this.extractProg);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, this.sceneTex);
+    gl.uniform1i(this.extU.scene, 0);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+    // 2) 两轮水平+垂直高斯模糊（4 Pass 柔和广域物理泛光）
+    gl.useProgram(this.blurProg);
+    gl.uniform1i(this.blurU.tex, 0);
+    for (let pass = 0; pass < 2; pass++) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this.bloomFboB);
+      gl.bindTexture(gl.TEXTURE_2D, this.bloomTexA);
+      gl.uniform2f(this.blurU.dir, 1.0 / this.bloomW, 0.0);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this.bloomFboA);
+      gl.bindTexture(gl.TEXTURE_2D, this.bloomTexB);
+      gl.uniform2f(this.blurU.dir, 0.0, 1.0 / this.bloomH);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    }
+
+    // 3) 最终合成到屏幕：统一曝光 + 单次 ACES + 极细 70mm 胶片质感
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, pw, ph);
+    gl.useProgram(this.compProg);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, this.sceneTex);
+    gl.uniform1i(this.compU.scene, 0);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, this.bloomTexA);
+    gl.uniform1i(this.compU.bloom, 1);
+    gl.uniform1f(this.compU.exposure, exposure);
+    gl.uniform1f(this.compU.bloomStrength, bloomStrength);
+    gl.uniform1f(this.compU.time, time);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindVertexArray(null);
   }
 
   uploadQuality(quality) {
@@ -1342,10 +1875,7 @@ export class CosmicRenderer {
     const gl = this.gl;
     const tex = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, tex);
-    gl.texImage2D(
-      gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE,
-      new Uint8Array([3, 6, 14, 255])
-    );
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([3, 6, 14, 255]));
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
@@ -1362,18 +1892,21 @@ export class CosmicRenderer {
     return tex;
   }
 
-  drawSky(camRight, camUp, camFwd, aspect, time, energy, warp = 0.0, sunDir = [-0.66, 0.34, 0.67]) {
+  drawSky(cam, time, warp = 0.0, sunDir = [-0.68, 0.34, 0.65], showSun = true) {
     const gl = this.gl;
+    gl.disable(gl.DEPTH_TEST);
+    gl.depthMask(false);
     gl.disable(gl.BLEND);
     gl.useProgram(this.skyProg);
-    gl.uniform3fv(this.skyU.camRight, camRight);
-    gl.uniform3fv(this.skyU.camUp, camUp);
-    gl.uniform3fv(this.skyU.camFwd, camFwd);
+    gl.uniform3fv(this.skyU.camRight, cam.camRight);
+    gl.uniform3fv(this.skyU.camUp, cam.camUp);
+    gl.uniform3fv(this.skyU.camFwd, cam.camFwd);
     gl.uniform3fv(this.skyU.sunDir, sunDir);
-    gl.uniform1f(this.skyU.aspect, aspect);
+    gl.uniform1f(this.skyU.aspect, cam.aspect);
+    gl.uniform1f(this.skyU.tanHalf, cam.tanHalfFov);
     gl.uniform1f(this.skyU.time, time);
-    gl.uniform1f(this.skyU.energy, energy);
     gl.uniform1f(this.skyU.warp, warp);
+    gl.uniform1f(this.skyU.showSun, showSun ? 1.0 : 0.0);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.skyDeepTex);
     gl.uniform1i(this.skyU.skyDeep, 0);
@@ -1388,10 +1921,12 @@ export class CosmicRenderer {
     gl.enable(gl.BLEND);
   }
 
-  /** 绘制《星际穿越》卡冈图雅黑洞（真实引力透镜光线追踪 + 多普勒炽热吸积盘） */
   drawGargantua(cam, time, bhPos, bhRadius, energy, pulseAmp = 0.0, opacity = 1.0) {
     if (opacity <= 0.01) return;
     const gl = this.gl;
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthFunc(gl.LEQUAL);
+    gl.depthMask(true);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     gl.useProgram(this.gargantuaProg);
@@ -1399,21 +1934,29 @@ export class CosmicRenderer {
     gl.uniform3fv(this.bhU.camRight, cam.camRight);
     gl.uniform3fv(this.bhU.camUp, cam.camUp);
     gl.uniform3fv(this.bhU.camFwd, cam.camFwd);
+    gl.uniformMatrix4fv(this.bhU.vp, false, cam.vp);
     gl.uniform1f(this.bhU.aspect, cam.aspect);
+    gl.uniform1f(this.bhU.tanHalf, cam.tanHalfFov);
     gl.uniform1f(this.bhU.time, time);
     gl.uniform3fv(this.bhU.bhPos, bhPos);
     gl.uniform1f(this.bhU.bhRadius, bhRadius);
     gl.uniform1f(this.bhU.energy, energy);
     gl.uniform1f(this.bhU.pulseAmp, pulseAmp);
     gl.uniform1f(this.bhU.opacity, opacity);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, this.skyDeepTex);
+    gl.uniform1i(this.bhU.skyDeep, 0);
+    gl.uniform1f(this.bhU.skyReady, this._skyLoadedCount >= 1 ? 1.0 : 0.0);
     gl.bindVertexArray(this.emptyVao);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.bindVertexArray(null);
   }
 
-  /** 绘制《流浪地球2》级真 3D GPU 巨行星（地表云层 + 夜面灯火 + 行星发动机重聚变光柱 + 精确本影行星环） */
   drawHeroPlanet3D(cam, time, opts) {
     const gl = this.gl;
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthFunc(gl.LEQUAL);
+    gl.depthMask(true);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     gl.useProgram(this.planetProg);
@@ -1421,11 +1964,13 @@ export class CosmicRenderer {
     gl.uniform3fv(this.plU.camRight, cam.camRight);
     gl.uniform3fv(this.plU.camUp, cam.camUp);
     gl.uniform3fv(this.plU.camFwd, cam.camFwd);
-    gl.uniform3fv(this.plU.sunDir, opts.sunDir || [-0.66, 0.34, 0.67]);
+    gl.uniformMatrix4fv(this.plU.vp, false, cam.vp);
+    gl.uniform3fv(this.plU.sunDir, opts.sunDir || [-0.68, 0.34, 0.65]);
     gl.uniform1f(this.plU.aspect, cam.aspect);
+    gl.uniform1f(this.plU.tanHalf, cam.tanHalfFov);
     gl.uniform1f(this.plU.time, time);
     gl.uniform3fv(this.plU.planetPos, opts.pos || [0, 0, 0]);
-    gl.uniform1f(this.plU.planetRadius, opts.radius || 2.8);
+    gl.uniform1f(this.plU.planetRadius, opts.radius || 3.15);
     gl.uniform3fv(this.plU.colorLit, opts.colorLit || [0.85, 0.90, 0.98]);
     gl.uniform3fv(this.plU.colorMid, opts.colorMid || [0.24, 0.44, 0.66]);
     gl.uniform3fv(this.plU.atmoCol, opts.atmoCol || [0.28, 0.66, 1.0]);
@@ -1438,8 +1983,35 @@ export class CosmicRenderer {
     gl.bindVertexArray(null);
   }
 
+  /** 绘制真 3D 程序化金属空间站（与 GPU 行星共享硬件深度缓冲 + 行星本影遮阳 + GGX 太阳翼反光） */
+  drawStationMesh3D(cam, time, opts) {
+    const gl = this.gl;
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthFunc(gl.LESS);
+    gl.depthMask(true);
+    gl.disable(gl.BLEND);
+    gl.useProgram(this.stationProg);
+    gl.bindVertexArray(this.stationVao);
+    gl.uniformMatrix4fv(this.stU.vp, false, cam.vp);
+    gl.uniformMatrix4fv(this.stU.model, false, opts.model);
+    gl.uniform1f(this.stU.time, time);
+    gl.uniform3fv(this.stU.camEye, cam.eye);
+    gl.uniform3fv(this.stU.sunDir, opts.sunDir || [-0.68, 0.34, 0.65]);
+    gl.uniform3fv(this.stU.planetPos, opts.planetPos || [0, 0, 0]);
+    gl.uniform1f(this.stU.planetRadius, opts.planetRadius || 0.0);
+    gl.uniform3fv(this.stU.planetAtmo, opts.planetAtmo || [0.28, 0.64, 1.0]);
+    gl.uniform3fv(this.stU.statusColor, opts.statusColor || [0.48, 0.92, 0.86]);
+    gl.uniform1f(this.stU.signalPulse, opts.signalPulse || 0.0);
+    gl.drawArrays(gl.TRIANGLES, 0, this.stationVertCount);
+    gl.bindVertexArray(null);
+    gl.enable(gl.BLEND);
+  }
+
   beginStars(vp, time, dpr) {
     const gl = this.gl;
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthFunc(gl.LEQUAL);
+    gl.depthMask(false);
     gl.useProgram(this.starProg);
     gl.bindVertexArray(this.starVao);
     gl.blendFunc(gl.ONE, gl.ONE);
@@ -1475,6 +2047,9 @@ export class CosmicRenderer {
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image);
       this.textures.set(image, tex);
     }
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthFunc(gl.LEQUAL);
+    gl.depthMask(false);
     gl.useProgram(this.plateProg);
     gl.bindVertexArray(this.emptyVao);
     gl.bindTexture(gl.TEXTURE_2D, tex);
