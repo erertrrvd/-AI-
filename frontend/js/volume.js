@@ -470,28 +470,23 @@ vec3 sampleWebbDome(vec3 dir, float t) {
   float lon = atan(dir.z, dir.x) / 6.2831853 + 0.5;
   float lat = asin(clamp(dir.y, -1.0, 1.0)) / 3.1415926 + 0.5;
 
-  // 层 1：JWST 韦伯首个超深场 SMACS 0723 实拍（极慢深空视差漂移）
-  vec2 uvDeep = mirrorUv(vec2((lon + t * 0.0028) * 3.0, lat * 2.0));
+  // 层 1：JWST 韦伯首个超深场 SMACS 0723 实拍（严格控制曝光与黑位，还原真实太空漆黑真空感）
+  vec2 uvDeep = mirrorUv(vec2((lon + t * 0.0018) * 3.0, lat * 2.0));
   vec3 deep = texture(uSkyDeep, uvDeep).rgb;
-  deep = pow(max(deep, vec3(0.0)), vec3(1.18)) * 0.82;
+  // 真实相机伽马压暗灰底，保留针尖般锐利的遥远星系与恒星
+  deep = pow(max(deep - vec3(0.018), vec3(0.0)), vec3(1.48)) * 0.72;
 
-  // 层 2：JWST 船底座「宇宙悬崖」星云实拍（带动态流体星云扰动与柔和呼吸脉动）
-  float band = exp(-abs(dir.y * 0.78 + dir.x * 0.42 - dir.z * 0.25) * 2.8);
-  float swirl = noise3(dir * 3.2 + vec3(t * 0.035, -t * 0.02, t * 0.028));
+  // 层 2：极克制的银道面真实尘埃微光（绝不过饱和、不花哨）
+  float band = exp(-abs(dir.y * 0.80 + dir.x * 0.42 - dir.z * 0.25) * 3.6);
+  float swirl = noise3(dir * 3.0 + vec3(t * 0.02, -t * 0.012, t * 0.016));
   vec2 uvNeb = mirrorUv(vec2(
-    (lon - t * 0.0045) * 2.0 + 0.25 + (swirl - 0.5) * 0.035,
-    clamp(lat * 1.45 - 0.22 + (swirl - 0.5) * 0.025, 0.0, 1.0)
+    (lon - t * 0.0025) * 2.0 + 0.25 + (swirl - 0.5) * 0.02,
+    clamp(lat * 1.45 - 0.22 + (swirl - 0.5) * 0.015, 0.0, 1.0)
   ));
   vec3 neb = texture(uSkyNebula, uvNeb).rgb;
-  float breath = 0.44 + 0.10 * sin(t * 0.45 + swirl * 4.0) + uEnergy * 0.16;
-  neb = pow(max(neb, vec3(0.0)), vec3(1.32)) * breath;
+  neb = pow(max(neb - vec3(0.03), vec3(0.0)), vec3(1.65)) * (0.24 + uEnergy * 0.08);
 
-  // 层 3：动态流动的电离星际气体薄纱（随时间真实游弋，让背景始终鲜活）
-  float gasFlow = noise3(dir * 4.5 + vec3(t * 0.055, t * 0.025, -t * 0.04));
-  float gasMask = smoothstep(0.45, 0.86, gasFlow) * band;
-  vec3 auroraGas = mix(vec3(0.04, 0.14, 0.26), vec3(0.22, 0.09, 0.16), swirl) * gasMask * 0.52;
-
-  return deep + neb * band + auroraGas;
+  return deep + neb * band;
 }
 
 vec3 deepFieldStars(vec3 dir, float scale, float threshold, float sharpness, float t) {
@@ -503,28 +498,27 @@ vec3 deepFieldStars(vec3 dir, float scale, float threshold, float sharpness, flo
   vec3 jitter = vec3(hash3(cell + 11.7), hash3(cell + 23.4), hash3(cell + 37.1)) - 0.5;
   float d = length(f - jitter * 0.72);
   float star = exp(-d * d * sharpness);
-  float tw = 0.76 + 0.24 * sin(t * 2.8 + h * 150.0);
-  vec3 tint = mix(vec3(0.68, 0.86, 1.0), vec3(1.0, 0.84, 0.62), fract(h * 29.7));
-  return tint * star * tw * pow(smoothstep(threshold, 1.0, h), 1.35);
+  float tw = 0.88 + 0.12 * sin(t * 1.9 + h * 150.0);
+  vec3 tint = mix(vec3(0.76, 0.88, 1.0), vec3(1.0, 0.88, 0.72), fract(h * 29.7));
+  return tint * star * tw * pow(smoothstep(threshold, 1.0, h), 1.55);
 }
 
 void main() {
   vec2 ndc = vUv * 2.0 - 1.0;
-  // 星际跃迁（切换宇宙/星系/星球层级）时的径向微拉伸星光感
-  vec2 warpedNdc = ndc * (1.0 - uWarp * 0.09);
+  vec2 warpedNdc = ndc * (1.0 - uWarp * 0.07);
   vec3 dir = normalize(uCamFwd + uCamRight * (warpedNdc.x * uAspect * 0.52) + uCamUp * (warpedNdc.y * 0.52));
 
-  vec3 col = vec3(0.004, 0.007, 0.016);
+  // 真实太空真空纯黑基底
+  vec3 col = vec3(0.0015, 0.0025, 0.0055);
   if (uSkyReady > 0.5) {
     col += sampleWebbDome(dir, uTime);
   }
-  col += deepFieldStars(dir, 190.0, 0.968, 88.0, uTime) * 0.48;
+  col += deepFieldStars(dir, 210.0, 0.968, 115.0, uTime) * 0.52;
 
-  // 跃迁瞬间的柔和冷蓝径向星云闪晕
   float rad = length(ndc);
-  col += vec3(0.18, 0.45, 0.75) * smoothstep(0.25, 1.15, rad) * uWarp * 0.26;
+  col += vec3(0.12, 0.30, 0.55) * smoothstep(0.3, 1.15, rad) * uWarp * 0.18;
 
-  float vig = 1.0 - dot(ndc, ndc) * 0.16;
+  float vig = 1.0 - dot(ndc, ndc) * 0.14;
   fragColor = vec4(col * vig, 1.0);
 }
 `;

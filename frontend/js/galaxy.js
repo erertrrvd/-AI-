@@ -92,56 +92,68 @@ const BG_GALAXIES = (() => {
   });
 })();
 
-// 不同 AI / 卫星对应的真实行星大气与地貌配色
+// 真实天文星系相对直径比例系数（基于 ESA/NASA 实测直径：M101 17万光年、Holmberg II 3.5万光年等）
+const REAL_GALAXY_SCALE = [
+  1.00, // 0: M51 涡状 (~7.6万光年，主位标准)
+  1.10, // 1: 霍格天体 (~12万光年)
+  0.86, // 2: M104 草帽 (~5万光年)
+  1.08, // 3: NGC 1300 (~11万光年)
+  0.96, // 4: 斯蒂芬五重星系群
+  1.15, // 5: NGC 7049 (~15万光年)
+  0.64, // 6: Holmberg II 矮不规则星系 (~3.5万光年)
+  1.22, // 7: M101 风车星系 (~17万光年)
+];
+
+// 真实天文行星黑体与反照率光谱（告别卡通高饱和荧光色，采用卡西尼/哈勃真实实拍色温）
 const PLANET_PALETTES = {
   antigravity: {
-    lit: "#dfd0ff",
-    mid: "#6e52c9",
-    dark: "#130d2b",
-    band: "rgba(186, 232, 255, 0.28)",
-    atmo: "rgba(173, 145, 255, 0.78)",
-    ring: "rgba(196, 178, 255, 0.55)",
+    lit: "#e4def2",
+    mid: "#7f72a8",
+    dark: "#04040a",
+    band: "rgba(218, 224, 248, 0.16)",
+    atmo: "rgba(156, 176, 255, 0.55)",
+    ring: "rgba(206, 200, 192, 0.52)",
   },
   codex: {
-    lit: "#d2f3ff",
-    mid: "#2b78c7",
-    dark: "#08172e",
-    band: "rgba(196, 244, 255, 0.30)",
-    atmo: "rgba(88, 203, 255, 0.80)",
-    ring: "rgba(176, 230, 255, 0.58)",
+    lit: "#dcecf7",
+    mid: "#4e7699",
+    dark: "#02050b",
+    band: "rgba(225, 240, 252, 0.18)",
+    atmo: "rgba(118, 186, 255, 0.62)",
+    ring: "rgba(210, 206, 198, 0.54)",
   },
   kimi_code: {
-    lit: "#f5f9fd",
-    mid: "#7d92ab",
-    dark: "#141c28",
-    band: "rgba(255, 255, 255, 0.24)",
-    atmo: "rgba(216, 234, 252, 0.65)",
-    ring: "rgba(220, 232, 245, 0.48)",
+    lit: "#e8e8e6",
+    mid: "#82848a",
+    dark: "#030406",
+    band: "rgba(240, 240, 240, 0.12)",
+    atmo: "rgba(200, 214, 232, 0.36)",
+    ring: "rgba(198, 196, 192, 0.42)",
   },
   deepseek_harness: {
-    lit: "#b6cdff",
-    mid: "#294ab8",
-    dark: "#09102b",
-    band: "rgba(255, 198, 134, 0.26)",
-    atmo: "rgba(100, 134, 255, 0.78)",
-    ring: "rgba(164, 192, 255, 0.52)",
+    lit: "#d4e0f2",
+    mid: "#3e5782",
+    dark: "#02040a",
+    band: "rgba(224, 210, 190, 0.16)",
+    atmo: "rgba(104, 152, 235, 0.56)",
+    ring: "rgba(196, 198, 204, 0.48)",
   },
-  // 土卫六 Titan 风格（用于子卫星多地貌变化）
+  // 卡西尼号实拍土卫六 Titan（橙金厚霾大气）
   titan: {
-    lit: "#ffe4a8",
-    mid: "#c9853b",
-    dark: "#261407",
-    band: "rgba(255, 218, 150, 0.30)",
-    atmo: "rgba(255, 196, 108, 0.78)",
-    ring: "rgba(255, 214, 148, 0.45)",
+    lit: "#f2d6a2",
+    mid: "#b88446",
+    dark: "#060402",
+    band: "rgba(255, 226, 172, 0.18)",
+    atmo: "rgba(240, 186, 108, 0.62)",
+    ring: "rgba(220, 198, 165, 0.40)",
   },
   default: {
-    lit: "#d0f8f0",
-    mid: "#2e8b89",
-    dark: "#081c22",
-    band: "rgba(214, 255, 246, 0.25)",
-    atmo: "rgba(120, 238, 224, 0.72)",
-    ring: "rgba(164, 244, 237, 0.50)",
+    lit: "#e2ecea",
+    mid: "#597c7e",
+    dark: "#020608",
+    band: "rgba(222, 240, 238, 0.15)",
+    atmo: "rgba(136, 208, 212, 0.52)",
+    ring: "rgba(205, 202, 195, 0.46)",
   },
 };
 
@@ -283,12 +295,13 @@ function buildUniverseLayout(groups) {
     }
     const baseTilt = TYPE_TILTS[p.type % TYPE_TILTS.length];
     const h = (hashStr(p.key) % 100) / 100;
+    const realRatio = REAL_GALAXY_SCALE[p.type % REAL_GALAXY_SCALE.length] || 1.0;
     layout.push({
       p,
       isMain: false,
       pos,
       rot: [baseTilt[0] + (h - 0.5) * 0.25, baseTilt[1] + h * 1.4, baseTilt[2]],
-      radius: 3.35,
+      radius: 3.35 * realRatio,
     });
   });
 
@@ -333,32 +346,37 @@ function drawGlow(c, x, y, r, col) {
 }
 
 /**
- * 绘制真实 3D 质感行星 / 卫星（支持巨行星近轨高精度卡西尼缝土星环、多层风暴云带、大气散射）
+ * 卡西尼号 / NASA 实拍级 1:1 真实光学行星 & 卫星渲染：
+ * - 真实平行恒星光照 + 漆黑真空夜面（锐利晨昏线 Terminator）
+ * - 极薄物理瑞利散射大气边缘细弧（仅在受光面边缘显现）
+ * - 多层真实比例土星级冰尘环（C环 / B环 / 卡西尼环缝 / A环）
+ * - 行星本体投射在后半段行星环上的真实黑色本影（Planet Shadow on Rings）
  */
 function drawPlanet3D(c, px, py, radius, node, time, isSelected, { forceHero = false, isMoon = false, moonIdx = 0 } = {}) {
   let pal = PLANET_PALETTES[node.agent_id] || PLANET_PALETTES.default;
-  if (isMoon && moonIdx % 2 === 1 && node.agent_id === "codex") {
-    pal = PLANET_PALETTES.titan; // 土卫六 Titan 琥珀金大气风格
+  if (isMoon && moonIdx % 2 === 1) {
+    pal = PLANET_PALETTES.titan; // 卡西尼号实拍土卫六 Titan 风格
   }
 
   const hot = isActiveNode(node);
-  const hasRing = forceHero || (!isMoon && ((node.tokens?.total || 0) >= 1_000_000 || hot));
-  const tilt = forceHero ? -0.26 : ((hashStr(node.id) % 100) / 100 - 0.5) * 0.7 - 0.25;
+  // 真实比例土星环（外径约 2.35× 行星半径，带卡西尼环缝）
+  const hasRing = forceHero || (!isMoon && ((node.tokens?.total || 0) >= 2_000_000 || hot));
+  const tilt = forceHero ? -0.24 : ((hashStr(node.id) % 100) / 100 - 0.5) * 0.65 - 0.22;
 
   c.save();
   c.translate(px, py);
 
-  // 1) 后半段多层卡西尼缝土星级行星冰尘环
-  if (hasRing && radius >= 5.5) {
+  // 1) 后半段多层卡西尼缝土星级冰尘环 + 行星投射在环面上的真实黑色本影
+  if (hasRing && radius >= 4.8) {
     c.save();
     c.rotate(tilt);
     const rings = forceHero
       ? [
-          { rx: 2.38, ry: 0.62, w: radius * 0.22, a: 0.34 },
-          { rx: 1.96, ry: 0.50, w: radius * 0.16, a: 0.55 },
-          { rx: 1.62, ry: 0.41, w: radius * 0.10, a: 0.38 },
+          { rx: 2.34, ry: 0.58, w: radius * 0.19, a: 0.44 }, // A 环
+          { rx: 1.88, ry: 0.46, w: radius * 0.24, a: 0.66 }, // B 环（最亮）
+          { rx: 1.48, ry: 0.36, w: radius * 0.11, a: 0.26 }, // C 环（薄纱暗环）
         ]
-      : [{ rx: 1.95, ry: 0.52, w: max(1.2, radius * 0.16), a: hot ? 0.50 : 0.28 }];
+      : [{ rx: 2.05, ry: 0.50, w: max(1.0, radius * 0.15), a: hot ? 0.48 : 0.28 }];
     for (const rg of rings) {
       c.beginPath();
       c.ellipse(0, 0, radius * rg.rx, radius * rg.ry, 0, PI, TAU);
@@ -366,97 +384,90 @@ function drawPlanet3D(c, px, py, radius, node, time, isSelected, { forceHero = f
       c.lineWidth = rg.w;
       c.stroke();
     }
+    // 真实行星本影（行星背光侧向右上方投射到后环上的漆黑切影）
+    if (forceHero) {
+      c.beginPath();
+      c.moveTo(radius * 0.15, -radius * 0.12);
+      c.lineTo(radius * 2.55, -radius * 0.85);
+      c.lineTo(radius * 2.55, -radius * 0.05);
+      c.lineTo(radius * 0.65, radius * 0.05);
+      c.closePath();
+      c.fillStyle = "rgba(1, 2, 6, 0.88)";
+      c.fill();
+    }
     c.restore();
   }
 
-  // 2) 外层瑞利大气散射辉光
-  drawGlow(
-    c,
-    0,
-    0,
-    radius * (forceHero ? 1.85 : hot ? 2.3 : 1.7),
-    hot || forceHero ? pal.atmo : pal.atmo.replace(/0\.\d+\)$/, "0.32)")
-  );
+  // 2) 极克制的真实大气薄晕（不发塑料霓虹光）
+  if (forceHero || hot) {
+    drawGlow(c, -radius * 0.15, -radius * 0.12, radius * 1.32, pal.atmo.replace(/0\.\d+\)$/, "0.18)"));
+  }
 
-  // 3) 3D 球体本体（晨昏线受光 + 动态流转多云带 + 气旋风暴斑）
+  // 3) 3D 球体本体（真实平行阳光左上方照亮 + 右下方沉入真空漆黑）
   c.save();
   c.beginPath();
   c.arc(0, 0, radius, 0, TAU);
   c.clip();
 
   const bodyGrad = c.createRadialGradient(
-    -radius * 0.38,
-    -radius * 0.34,
-    radius * 0.06,
-    radius * 0.16,
-    radius * 0.16,
-    radius * 1.28
+    -radius * 0.46,
+    -radius * 0.42,
+    radius * 0.04,
+    -radius * 0.08,
+    -radius * 0.06,
+    radius * 1.18
   );
   bodyGrad.addColorStop(0, pal.lit);
-  bodyGrad.addColorStop(0.42, pal.mid);
-  bodyGrad.addColorStop(0.80, pal.dark);
-  bodyGrad.addColorStop(1, "#02040b");
+  bodyGrad.addColorStop(0.46, pal.mid);
+  bodyGrad.addColorStop(0.76, "#080b14");
+  bodyGrad.addColorStop(1, pal.dark);
   c.fillStyle = bodyGrad;
   c.fillRect(-radius, -radius, radius * 2, radius * 2);
 
-  if (radius >= 5.0) {
-    c.rotate(tilt * 0.55);
-    const drift = (time * (forceHero ? 0.06 : 0.11) + (hashStr(node.id) % 50)) % 1;
-    const bandCount = forceHero ? 5 : 2;
+  // 真实低反差自然行星纬向云带（如卡西尼号实拍的土星浅金/浅蓝条纹）
+  if (radius >= 4.5) {
+    c.rotate(tilt * 0.5);
+    const drift = (time * (forceHero ? 0.045 : 0.08) + (hashStr(node.id) % 50)) % 1;
+    const bandCount = forceHero ? 6 : 2;
     c.fillStyle = pal.band;
     for (let b = -bandCount; b <= bandCount; b++) {
-      const by = (b / (bandCount + 0.6)) * radius * 0.92 + sin(time * 0.35 + b) * radius * 0.03;
-      const bw = radius * (1.75 - abs(b / (bandCount + 1)) * 0.45);
-      const bh = max(1.1, radius * (forceHero ? 0.075 : 0.12));
+      const by = (b / (bandCount + 0.5)) * radius * 0.94;
+      const bw = radius * (1.8 - abs(b / (bandCount + 1)) * 0.5);
+      const bh = max(0.9, radius * (forceHero ? 0.06 : 0.10));
       c.beginPath();
-      c.ellipse((drift - 0.5) * radius * 0.55, by, bw, bh, 0, 0, TAU);
-      c.fill();
-    }
-
-    // 近轨巨行星增加标志性风暴气旋斑
-    if (forceHero) {
-      const sx = sin(time * 0.18) * radius * 0.42;
-      const sy = radius * 0.24;
-      c.fillStyle = "rgba(255, 226, 178, 0.22)";
-      c.beginPath();
-      c.ellipse(sx, sy, radius * 0.20, radius * 0.10, -0.1, 0, TAU);
+      c.ellipse((drift - 0.5) * radius * 0.45, by, bw, bh, 0, 0, TAU);
       c.fill();
     }
   }
 
-  // 右下真实夜面阴影 + 晨昏线亮大气边光
-  const nightGrad = c.createRadialGradient(
-    -radius * 0.42,
-    -radius * 0.36,
-    radius * 0.45,
-    radius * 0.22,
-    radius * 0.22,
-    radius * 1.15
-  );
-  nightGrad.addColorStop(0, "transparent");
-  nightGrad.addColorStop(0.7, "rgba(2, 5, 14, 0.28)");
-  nightGrad.addColorStop(1, "rgba(1, 3, 10, 0.78)");
-  c.fillStyle = nightGrad;
+  // 锐利真实晨昏线（Terminator）：背光半面真正沉入深空漆黑
+  const shadowGrad = c.createLinearGradient(-radius * 0.75, -radius * 0.65, radius * 0.72, radius * 0.65);
+  shadowGrad.addColorStop(0, "rgba(0, 0, 0, 0)");
+  shadowGrad.addColorStop(0.52, "rgba(1, 2, 6, 0.06)");
+  shadowGrad.addColorStop(0.74, "rgba(1, 2, 6, 0.76)");
+  shadowGrad.addColorStop(1, "rgba(1, 2, 5, 0.96)");
+  c.fillStyle = shadowGrad;
   c.fillRect(-radius, -radius, radius * 2, radius * 2);
 
-  const rimGrad = c.createRadialGradient(0, 0, radius * 0.76, 0, 0, radius);
-  rimGrad.addColorStop(0, "transparent");
-  rimGrad.addColorStop(1, pal.atmo);
-  c.fillStyle = rimGrad;
-  c.fillRect(-radius, -radius, radius * 2, radius * 2);
+  // 仅在受光面边缘显现一层极薄的真实瑞利大气散射细光弧
+  c.beginPath();
+  c.arc(0, 0, radius - 0.6, PI * 0.78, PI * 1.68);
+  c.strokeStyle = pal.atmo;
+  c.lineWidth = max(0.8, radius * 0.032);
+  c.stroke();
   c.restore();
 
-  // 4) 前半段行星冰尘环（横跨球体正面）
-  if (hasRing && radius >= 5.5) {
+  // 4) 前半段多层行星冰尘环（横跨星球受光面与夜面）
+  if (hasRing && radius >= 4.8) {
     c.save();
     c.rotate(tilt);
     const rings = forceHero
       ? [
-          { rx: 2.38, ry: 0.62, w: radius * 0.22, a: 0.48 },
-          { rx: 1.96, ry: 0.50, w: radius * 0.16, a: 0.72 },
-          { rx: 1.62, ry: 0.41, w: radius * 0.10, a: 0.52 },
+          { rx: 2.34, ry: 0.58, w: radius * 0.19, a: 0.56 },
+          { rx: 1.88, ry: 0.46, w: radius * 0.24, a: 0.78 },
+          { rx: 1.48, ry: 0.36, w: radius * 0.11, a: 0.34 },
         ]
-      : [{ rx: 1.95, ry: 0.52, w: max(1.3, radius * 0.18), a: hot ? 0.68 : 0.40 }];
+      : [{ rx: 2.05, ry: 0.50, w: max(1.1, radius * 0.16), a: hot ? 0.62 : 0.36 }];
     for (const rg of rings) {
       c.beginPath();
       c.ellipse(0, 0, radius * rg.rx, radius * rg.ry, 0, 0, PI);
@@ -467,29 +478,28 @@ function drawPlanet3D(c, px, py, radius, node, time, isSelected, { forceHero = f
     c.restore();
   }
 
-  // 5) 待审批琥珀警示环 / 选中准星环
+  // 5) 克制的待审批琥珀微环 / 选中天文十字准星
   if (node.live_state === "waiting_permission") {
-    const pulse = radius * 1.48 + sin(time * 6) * 2.5;
-    c.strokeStyle = "#ffc15e";
-    c.lineWidth = 2.0;
+    const pulse = radius * 1.38 + sin(time * 5.2) * 2.0;
+    c.strokeStyle = "rgba(255, 193, 94, 0.85)";
+    c.lineWidth = 1.4;
     c.beginPath();
     c.arc(0, 0, pulse, 0, TAU);
     c.stroke();
   } else if (isSelected && !forceHero) {
-    c.strokeStyle = "rgba(255, 224, 156, 0.85)";
-    c.lineWidth = 1.3;
-    c.setLineDash([4, 3]);
+    const rSel = radius + 6;
+    c.strokeStyle = "rgba(235, 242, 255, 0.68)";
+    c.lineWidth = 1;
     c.beginPath();
-    c.arc(0, 0, radius * 1.6 + 3, 0, TAU);
+    c.arc(0, 0, rSel, 0, TAU);
     c.stroke();
-    c.setLineDash([]);
   }
 
   c.restore();
 }
 
 /**
- * 真实 NASA 国际空间站实拍图 + 3D 半透明全息双环遥测仪（外环 CTX% + 内环 Cache%）
+ * 真实比例 NASA 国际空间站实拍 + 极简精密 NASA 望远镜观测微刻度（告别浮夸霓虹大圈）
  */
 function drawStation3D(c, vp, worldPos, unitSize, peak, time, width, height, cacheRatio = null) {
   const center = project3D(vp, worldPos[0], worldPos[1], worldPos[2], width, height);
@@ -502,63 +512,61 @@ function drawStation3D(c, vp, worldPos, unitSize, peak, time, width, height, cac
       ? "#ff6458"
       : peak.ratio >= 0.7
       ? "#ffc462"
-      : "#68f4df";
+      : "#7ee8dc";
 
-  const pxScale = clamp(center.scale * unitSize, 10, 58);
-  const drawW = pxScale * 2.55;
+  const pxScale = clamp(center.scale * unitSize, 7, 42);
+  const drawW = pxScale * 2.45;
   const drawH = drawW * (358 / 640);
-  const roll = -0.18 + 0.14 * sin(time * 0.35 + worldPos[0] * 0.5);
+  const roll = -0.18 + 0.12 * sin(time * 0.30 + worldPos[0] * 0.5);
 
   c.save();
   c.translate(center.x, center.y);
 
-  drawGlow(c, 0, 0, pxScale * 1.45, statusColor + "28");
-
-  const ringR = pxScale * 1.18;
+  // 极细精密 NASA 观测环（外细弧 = 上下文 CTX%，内细弧 = 缓存占比 Cache%）
+  const ringR = pxScale * 1.12;
   c.beginPath();
   c.arc(0, 0, ringR, 0, TAU);
-  c.strokeStyle = "rgba(156, 194, 232, 0.22)";
-  c.lineWidth = max(1.4, pxScale * 0.065);
+  c.strokeStyle = "rgba(210, 226, 245, 0.14)";
+  c.lineWidth = 0.9;
   c.stroke();
 
   if (peak && peak.ratio > 0.005) {
     c.beginPath();
     c.arc(0, 0, ringR, -PI * 0.5, -PI * 0.5 + TAU * clamp(peak.ratio, 0, 1));
     c.strokeStyle = statusColor;
-    c.lineWidth = max(2.0, pxScale * 0.09);
-    c.shadowBlur = 10;
-    c.shadowColor = statusColor;
+    c.lineWidth = 1.6;
     c.stroke();
-    c.shadowBlur = 0;
   }
 
   if (cacheRatio != null && cacheRatio > 0.01) {
-    const innerR = ringR * 0.84;
+    const innerR = ringR * 0.86;
     c.beginPath();
     c.arc(0, 0, innerR, -PI * 0.5, -PI * 0.5 + TAU * clamp(cacheRatio, 0, 1));
-    c.strokeStyle = "rgba(98, 214, 255, 0.86)";
-    c.lineWidth = max(1.3, pxScale * 0.06);
+    c.strokeStyle = "rgba(130, 212, 255, 0.72)";
+    c.lineWidth = 1.1;
     c.stroke();
   }
 
+  // 真实 NASA 国际空间站实拍本体
   c.rotate(roll);
   if (stationImgReady) {
     c.drawImage(STATION_IMG, -drawW * 0.5, -drawH * 0.5, drawW, drawH);
   } else {
     c.fillStyle = "#d8e8ff";
-    c.fillRect(-drawW * 0.3, -2, drawW * 0.6, 4);
+    c.fillRect(-drawW * 0.3, -1.5, drawW * 0.6, 3);
   }
 
-  const strobe = sin(time * 4.8 + worldPos[0]) > 0.3 ? 0.95 : 0.25;
+  // 微弱航行频闪信标
+  const strobe = sin(time * 4.2 + worldPos[0]) > 0.45 ? 0.9 : 0.2;
   c.fillStyle = statusColor;
   c.globalAlpha = strobe;
   c.beginPath();
-  c.arc(0, -drawH * 0.18, max(1.6, pxScale * 0.075), 0, TAU);
+  c.arc(0, -drawH * 0.16, max(1.2, pxScale * 0.055), 0, TAU);
   c.fill();
   c.globalAlpha = 1;
 
   c.restore();
-  return { x: center.x, y: center.y, r: clamp(ringR + 4, 18, 58), depth: center.w };
+  return { x: center.x, y: center.y, r: clamp(ringR + 4, 14, 44), depth: center.w };
 }
 
 /** 绘制紧凑清晰的四维遥测微卡（上下文 / 缓存 / 消耗 / 花费） */
@@ -1296,7 +1304,7 @@ export class Galaxy {
         c.stroke();
         c.restore();
 
-        const stHit = drawStation3D(c, vp, stWorld, isMain ? 0.58 : 0.42, p.peak, this.t, W, H);
+        const stHit = drawStation3D(c, vp, stWorld, isMain ? 0.28 : 0.20, p.peak, this.t, W, H);
         if (stHit) {
           hits.unshift({ x: stHit.x, y: stHit.y, r: stHit.r, p, station: true });
         }
@@ -1430,8 +1438,8 @@ export class Galaxy {
       const sel = this.focus === node.id;
 
       const tokTotal = node.tokens?.total || 0;
-      const sizeBoost = tokTotal > 5_000_000 ? 1.32 : tokTotal > 500_000 ? 1.15 : 1.0;
-      const planetR = clamp(sc.scale * 0.42 * sizeBoost, hot || hov ? 7.5 : 4.5, 26);
+      const sizeBoost = tokTotal > 5_000_000 ? 1.28 : tokTotal > 500_000 ? 1.12 : 1.0;
+      const planetR = clamp(sc.scale * 0.26 * sizeBoost, hot || hov ? 5.2 : 3.2, 15);
 
       if (!clean) {
         // 1) 绘制主对话 3D 星球
@@ -1464,7 +1472,7 @@ export class Galaxy {
             c,
             vp,
             stWorld,
-            0.24,
+            0.15,
             node.context?.ratio != null ? node.context : null,
             this.t + idx,
             W,
@@ -1520,7 +1528,7 @@ export class Galaxy {
     const mainSc = project3D(vp, 0, 0, 0, W, H);
     if (!mainSc) return;
 
-    const heroR = clamp(mainSc.scale * 2.15, 42, 128);
+    const heroR = clamp(mainSc.scale * 2.55, 58, 152);
 
     // 收集所有要按深度排序绘制的对象（主星球、主空间站、子卫星、子空间站）
     const drawables = [];
@@ -1536,10 +1544,10 @@ export class Galaxy {
       },
     });
 
-    // 2) 主对话专属近轨巨型 NASA 实拍空间站
-    const mainStAng = this.t * 0.32 + 0.6;
-    const mainStR = 4.1;
-    const mainStWorld = [cos(mainStAng) * mainStR, sin(mainStAng) * 0.9 + 1.15, sin(mainStAng) * mainStR];
+    // 2) 主对话专属近轨真实比例 NASA 实拍空间站（紧贴低行星轨道 LEO）
+    const mainStAng = this.t * 0.28 + 0.6;
+    const mainStR = 3.85;
+    const mainStWorld = [cos(mainStAng) * mainStR, sin(mainStAng) * 0.72 + 0.95, sin(mainStAng) * mainStR];
     const mainStSc = project3D(vp, mainStWorld[0], mainStWorld[1], mainStWorld[2], W, H);
     const mainTok = mainNode.tokens?.total || 0;
     const mainCache = (mainNode.tokens?.cache_read || 0) + (mainNode.tokens?.cache_write || 0);
@@ -1555,13 +1563,13 @@ export class Galaxy {
           let sStart = false;
           for (let k = 0; k <= 40; k++) {
             const a = (k / 40) * TAU;
-            const op = project3D(vp, cos(a) * mainStR, sin(a) * 0.9 + 1.15, sin(a) * mainStR, W, H);
+            const op = project3D(vp, cos(a) * mainStR, sin(a) * 0.72 + 0.95, sin(a) * mainStR, W, H);
             if (!op) continue;
             if (!sStart) { c.moveTo(op.x, op.y); sStart = true; }
             else c.lineTo(op.x, op.y);
           }
-          c.strokeStyle = "rgba(130, 224, 255, 0.22)";
-          c.lineWidth = 1;
+          c.strokeStyle = "rgba(180, 212, 245, 0.14)";
+          c.lineWidth = 0.8;
           c.stroke();
           c.restore();
 
@@ -1569,7 +1577,7 @@ export class Galaxy {
             c,
             vp,
             mainStWorld,
-            0.55,
+            0.25,
             mainNode.context?.ratio != null ? mainNode.context : null,
             this.t,
             W,
@@ -1578,19 +1586,17 @@ export class Galaxy {
           );
           if (stHit) {
             c.save();
-            c.strokeStyle = "rgba(116, 240, 224, 0.34)";
-            c.lineWidth = 1;
-            c.setLineDash([3, 3]);
+            c.strokeStyle = "rgba(180, 220, 255, 0.22)";
+            c.lineWidth = 0.75;
             c.beginPath();
             c.moveTo(mainSc.x, mainSc.y);
             c.lineTo(stHit.x, stHit.y);
             c.stroke();
-            c.setLineDash([]);
             c.restore();
 
-            hits.unshift({ x: stHit.x, y: stHit.y, r: stHit.r, n: mainNode, p: proj, station: true });
-            drawTelemetryCard(c, stHit.x, stHit.y, stHit.r * 0.82 + 6, mainNode, W, H, {
-              roleTag: "主星球空间站",
+            hits.unshift({ x: stHit.x, y: stHit.y, r: max(18, stHit.r), n: mainNode, p: proj, station: true });
+            drawTelemetryCard(c, stHit.x, stHit.y, stHit.r * 0.85 + 8, mainNode, W, H, {
+              roleTag: "近轨空间站",
               highlight: this.focus === mainNode.id || this.hover === mainNode.id,
               moonCount: moons.length,
             });
@@ -1599,17 +1605,17 @@ export class Galaxy {
       });
     }
 
-    // 3) 所有子对话卫星（如土卫六 Titan）+ 每颗子卫星专属 NASA 实拍空间站 + 主↔子协作光轨
+    // 3) 所有子对话卫星（按真实土卫六/土星 1:12~1:16 比例）+ 每颗子卫星专属小比例 NASA 实拍空间站
     moons.forEach((moon, mi) => {
-      const orbitR = 6.2 + mi * 2.15;
-      const tiltY = (mi % 2 === 0 ? 1 : -1) * (0.22 + (mi % 3) * 0.10);
-      const speed = 0.22 / (1 + mi * 0.22);
+      const orbitR = 6.8 + mi * 2.55;
+      const tiltY = (mi % 2 === 0 ? 1 : -1) * (0.16 + (mi % 3) * 0.08);
+      const speed = 0.18 / (1 + mi * 0.25);
       const ang = this.t * speed + mi * (TAU / max(1, moons.length)) + 0.9;
       const mWorld = [cos(ang) * orbitR, sin(ang) * orbitR * tiltY, sin(ang) * orbitR];
       const mSc = project3D(vp, mWorld[0], mWorld[1], mWorld[2], W, H);
       if (!mSc || mSc.z > 1.0) return;
 
-      // 绘制子卫星 3D 倾斜椭圆公转轨道
+      // 绘制极细真实 3D 卫星公转轨道线
       if (!clean) {
         c.save();
         c.beginPath();
@@ -1621,47 +1627,46 @@ export class Galaxy {
           if (!mStart) { c.moveTo(op.x, op.y); mStart = true; }
           else c.lineTo(op.x, op.y);
         }
-        c.strokeStyle = isActiveNode(moon) ? "rgba(255, 210, 138, 0.34)" : "rgba(164, 206, 248, 0.16)";
-        c.lineWidth = 1;
-        c.setLineDash([5, 4]);
+        c.strokeStyle = isActiveNode(moon) ? "rgba(255, 214, 150, 0.26)" : "rgba(180, 206, 238, 0.11)";
+        c.lineWidth = 0.85;
         c.stroke();
-        c.setLineDash([]);
         c.restore();
 
-        // 主星球 ↔ 子卫星 3D 协作能量光轨与双向流动光子
+        // 主星球 ↔ 子卫星 3D 协作细光轨与流动光子
         const edgeActive = isActiveNode(moon) || isActiveNode(mainNode);
-        const bend = min(85, hypot(mSc.x - mainSc.x, mSc.y - mainSc.y) * 0.24);
+        const bend = min(75, hypot(mSc.x - mainSc.x, mSc.y - mainSc.y) * 0.2);
         const mx = (mainSc.x + mSc.x) * 0.5;
         const my = (mainSc.y + mSc.y) * 0.5 - bend;
         c.save();
         c.beginPath();
         c.moveTo(mainSc.x, mainSc.y);
         c.quadraticCurveTo(mx, my, mSc.x, mSc.y);
-        c.strokeStyle = edgeActive ? "rgba(255, 206, 135, 0.78)" : "rgba(154, 198, 255, 0.28)";
-        c.lineWidth = edgeActive ? 1.5 : 1.0;
+        c.strokeStyle = edgeActive ? "rgba(255, 206, 135, 0.65)" : "rgba(154, 198, 255, 0.20)";
+        c.lineWidth = edgeActive ? 1.2 : 0.8;
         c.stroke();
         if (edgeActive) {
-          for (let k = 0; k < 3; k++) {
-            const u = (this.t * 0.42 + k / 3) % 1;
+          for (let k = 0; k < 2; k++) {
+            const u = (this.t * 0.36 + k * 0.5) % 1;
             const inv = 1 - u;
             const px = inv * inv * mainSc.x + 2 * inv * u * mx + u * u * mSc.x;
             const py = inv * inv * mainSc.y + 2 * inv * u * my + u * u * mSc.y;
-            drawGlow(c, px, py, 9, "rgba(255, 198, 104, 0.85)");
+            drawGlow(c, px, py, 7, "rgba(255, 204, 120, 0.82)");
             c.fillStyle = "#fff9dc";
             c.beginPath();
-            c.arc(px, py, 2.2, 0, TAU);
+            c.arc(px, py, 1.8, 0, TAU);
             c.fill();
           }
         }
         c.restore();
       }
 
-      const moonR = clamp(mSc.scale * 0.62, 11, 30);
+      // 真实小比例卫星（如土卫六相对土星的真实优雅尺度）
+      const moonR = clamp(mSc.scale * 0.30, 6.5, 16.5);
       const mTok = moon.tokens?.total || 0;
       const mCache = (moon.tokens?.cache_read || 0) + (moon.tokens?.cache_write || 0);
       const mCacheRatio = mTok > 0 ? clamp(mCache / mTok, 0, 1) : 0;
 
-      // 子卫星本体 + 子卫星专属 NASA 实拍空间站
+      // 子卫星本体 + 子卫星专属真实小比例 NASA 实拍空间站
       drawables.push({
         depth: mSc.w,
         draw: () => {
@@ -1672,14 +1677,14 @@ export class Galaxy {
           hits.unshift({ x: mSc.x, y: mSc.y, r: max(14, moonR + 4), n: moon, p: proj });
 
           if (!clean) {
-            const msAng = this.t * 0.65 + mi * 2.1;
-            const msR = 1.65;
-            const msWorld = [mWorld[0] + cos(msAng) * msR, mWorld[1] + 0.42, mWorld[2] + sin(msAng) * msR];
+            const msAng = this.t * 0.58 + mi * 2.1;
+            const msR = 1.15;
+            const msWorld = [mWorld[0] + cos(msAng) * msR, mWorld[1] + 0.28, mWorld[2] + sin(msAng) * msR];
             const msHit = drawStation3D(
               c,
               vp,
               msWorld,
-              0.36,
+              0.16,
               moon.context?.ratio != null ? moon.context : null,
               this.t + mi * 0.9,
               W,
@@ -1688,14 +1693,14 @@ export class Galaxy {
             );
             if (msHit) {
               c.save();
-              c.strokeStyle = "rgba(130, 224, 255, 0.28)";
-              c.lineWidth = 0.85;
+              c.strokeStyle = "rgba(180, 218, 250, 0.20)";
+              c.lineWidth = 0.7;
               c.beginPath();
               c.moveTo(mSc.x, mSc.y);
               c.lineTo(msHit.x, msHit.y);
               c.stroke();
               c.restore();
-              hits.unshift({ x: msHit.x, y: msHit.y, r: msHit.r, n: moon, p: proj, station: true });
+              hits.unshift({ x: msHit.x, y: msHit.y, r: max(14, msHit.r), n: moon, p: proj, station: true });
             }
             drawTelemetryCard(c, mSc.x, mSc.y, moonR + 10, moon, W, H, {
               roleTag: `子卫星 ${mi + 1}`,
@@ -1736,18 +1741,18 @@ export class Galaxy {
       const cTxt = cVal != null ? formatCost(cVal, cCur) : "未定价";
       line = `${hovNode.agent_label} · ${hovNode.action_text}  |  上下文 ${ctxP}  ·  缓存 ${formatCompact(cSum)}  ·  消耗 ${formatCompact(hovNode.tokens?.total || 0)}  ·  花费 ${cTxt}`;
     } else if (this.level === "planet" && planetEntry) {
-      line = `🪐 主星球：${planetEntry.root.agent_label} · ${shortText(planetEntry.root.title || "", 24)}  |  环绕 ${countHint} 颗子对话卫星  ·  每颗卫星配专属空间站  ·  按 Backspace 返回星系`;
+      line = `尺度 1:1 · 行星-卫星-近轨空间站 (km)  |  主星球 ${planetEntry.root.agent_label} · 环绕 ${countHint} 颗子卫星  ·  滚轮可贴近观察空间站  ·  Backspace 返回星系`;
     } else if (this.level === "galaxy" && proj) {
-      line = `🌀 ${proj.name} 星系内部  |  ${countHint} 颗主对话星球（共 ${proj.nodes.length} 个对话）  ·  点击任意星球降临查看子对话卫星与空间站  ·  按 Backspace 返回宇宙`;
+      line = `尺度 1:1 · 十万光年星系盘面 (kly)  |  ${proj.name} · ${countHint} 个主对话恒星系（共 ${proj.nodes.length} 对话）  ·  点击降临星球  ·  Backspace 返回宇宙`;
     } else if (hovProj) {
       const peakTxt = hovProj.peak
         ? `最高上下文 ${fmt(hovProj.peak.used)} / ${fmt(hovProj.peak.max)} (${hovProj.pct})`
         : "上下文未上报";
       line = `${hovProj.name}  /  ${GALAXY_TYPES[hovProj.type % GALAXY_TYPES.length]}  ·  ${hovProj.live.length} 活跃  ·  ${hovProj.count} 对话  ·  ${peakTxt}`;
     } else if (this.far) {
-      line = "3D 宇宙长城大尺度结构 · 左键 360° 环视 · 点击任意项目星系跃迁进入";
+      line = "尺度 1:1 · 亿光年宇宙长城大尺度结构 (Mpc)  ·  左键 360° 环视  ·  点击项目星系跃迁进入";
     } else {
-      line = "第 1 层 · 宇宙总览（全局主位） · 点击项目星系进入内部（支持 100+ 对话） · 再点击星球查看子卫星与空间站";
+      line = "尺度 1:1 · 百万光年星系群宇宙总览 (Mpc)  ·  全局星系主位  ·  点击星系进入内部  ·  再点击星球进入行星-卫星近轨";
     }
     if (infoEl.textContent !== line) infoEl.textContent = line;
   }
