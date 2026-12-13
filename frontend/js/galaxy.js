@@ -42,8 +42,42 @@ function hexToRgb01(hex, fallback = [0.7, 0.82, 0.96]) {
   return [((v >> 16) & 255) / 255, ((v >> 8) & 255) / 255, (v & 255) / 255];
 }
 
-// 统一太阳主光源方向（用于 IMAX 变形太阳炫光 + GPU 行星光照 + 土星环精确本影）
+// 统一太阳主光源方向（用于 IMAX 变形太阳炫光 + GPU 行星光照 + 土星环精确本影 + 真实月食 + 彗星离子尾）
 const CINEMA_SUN_DIR = [-0.68, 0.34, 0.65];
+
+// 5 大 3D 电影摄影机视角（快捷键 1~5）
+const CAM_MODES = [
+  { id: "orbit", label: "自由轨道" },
+  { id: "station", label: "空间站伴飞" },
+  { id: "horizon", label: "地平线掠飞" },
+  { id: "ecliptic", label: "黄道俯瞰" },
+  { id: "director", label: "电影运镜" },
+];
+
+// 宇宙时间流速档位（快捷键 T）
+const TIME_SCALES = [
+  { val: 1.0, label: "1×" },
+  { val: 4.0, label: "4×" },
+  { val: 0.25, label: "0.25×" },
+  { val: 0.0, label: "定格" },
+];
+
+/** 解析计算某三维坐标是否处于主行星阴影锥内（返回 SUNLIT / PENUMBRA / UMBRA） */
+function computeEclipseState(pos, planetRadius) {
+  const sLen = Math.hypot(CINEMA_SUN_DIR[0], CINEMA_SUN_DIR[1], CINEMA_SUN_DIR[2]) || 1;
+  const sx = CINEMA_SUN_DIR[0] / sLen;
+  const sy = CINEMA_SUN_DIR[1] / sLen;
+  const sz = CINEMA_SUN_DIR[2] / sLen;
+  const proj = pos[0] * sx + pos[1] * sy + pos[2] * sz;
+  if (proj >= 0) return "SUNLIT";
+  const px = pos[0] - sx * proj;
+  const py = pos[1] - sy * proj;
+  const pz = pos[2] - sz * proj;
+  const d = Math.hypot(px, py, pz);
+  if (d < planetRadius * 0.96) return "UMBRA";
+  if (d < planetRadius * 1.06) return "PENUMBRA";
+  return "SUNLIT";
+}
 
 // 3D 前景微尘（近轨巨物压迫感与电影空气感）
 const ORBITAL_DUST = (() => {
@@ -843,6 +877,12 @@ export class Galaxy {
 
     this.t = 0;
     this.orbit = 0;
+    this.camModeIdx = 0;
+    this.timeScaleIdx = 0;
+    this.burnRate = 0;
+    this.kpIndex = 1.4;
+    this.keysDown = new Set();
+    this.lastStationWorld = [4.55, 0.72, 0];
     this.energy = 0.18;
     this.targetEnergy = 0.18;
     this.pulseRadius = -1;
@@ -1001,6 +1041,52 @@ export class Galaxy {
       };
     }
 
+    const camModeBtn = byId("cam-mode");
+    const syncCamBtn = () => {
+      if (camModeBtn) camModeBtn.textContent = `视角: ${CAM_MODES[this.camModeIdx].label}`;
+    };
+    this.setCamMode = (idxOrId) => {
+      const idx =
+        typeof idxOrId === "string"
+          ? CAM_MODES.findIndex((m) => m.id === idxOrId)
+          : ((idxOrId % CAM_MODES.length) + CAM_MODES.length) % CAM_MODES.length;
+      if (idx < 0) return;
+      this.camModeIdx = idx;
+      this.touring = false;
+      const mode = CAM_MODES[idx].id;
+      if (mode === "horizon") {
+        this.targetCenter = [0, 1.35, 0];
+        this.targetPitch = 0.06;
+        this.targetDist = this.level === "planet" ? 6.6 : 14.5;
+      } else if (mode === "ecliptic") {
+        this.targetCenter = [0, 0, 0];
+        this.targetPitch = 1.18;
+        this.targetDist = this.level === "planet" ? 18.5 : 32.0;
+      } else if (mode === "orbit") {
+        this.targetCenter = [0, this.level === "planet" ? 0.25 : 0, 0];
+        this.targetPitch = this.level === "planet" ? 0.24 : 0.38;
+        this.targetDist = this.level === "planet" ? 11.4 : this.level === "galaxy" ? 26.0 : 19.5;
+      }
+      syncCamBtn();
+    };
+    if (camModeBtn) {
+      syncCamBtn();
+      camModeBtn.onclick = () => this.setCamMode(this.camModeIdx + 1);
+    }
+
+    const timeScaleBtn = byId("time-scale");
+    const syncTimeBtn = () => {
+      if (timeScaleBtn) timeScaleBtn.textContent = `流速 ${TIME_SCALES[this.timeScaleIdx].label}`;
+    };
+    this.cycleTimeScale = () => {
+      this.timeScaleIdx = (this.timeScaleIdx + 1) % TIME_SCALES.length;
+      syncTimeBtn();
+    };
+    if (timeScaleBtn) {
+      syncTimeBtn();
+      timeScaleBtn.onclick = () => this.cycleTimeScale();
+    }
+
     const spinBtn = byId("spin");
     if (spinBtn) {
       spinBtn.onclick = () => {
@@ -1049,7 +1135,21 @@ export class Galaxy {
     };
 
     window.addEventListener("keydown", (e) => {
-      if (e.ctrlKey || e.metaKey || e.altKey || e.repeat || e.target.matches("input,textarea,select")) {
+      if (e.ctrlKey || e.metaKey || e.altKey || e.target.matches("input,textarea,select")) {
+        return;
+      }
+      const k = e.key.toLowerCase();
+      if (["w", "a", "s", "d", "q", "e"].includes(k)) {
+        this.keysDown.add(k);
+        return;
+      }
+      if (e.repeat) return;
+      if (k >= "1" && k <= "5") {
+        this.setCamMode(Number(k) - 1);
+        return;
+      }
+      if (k === "t") {
+        this.cycleTimeScale();
         return;
       }
       if (e.key === "Backspace" && !document.body.classList.contains("clean") && this.level !== "universe") {
@@ -1061,10 +1161,15 @@ export class Galaxy {
         this.enterUniverse();
         return;
       }
-      if (e.key.toLowerCase() === "h" || (e.key === "Escape" && document.body.classList.contains("clean"))) {
+      if (k === "h" || (e.key === "Escape" && document.body.classList.contains("clean"))) {
         toggleClean();
       }
     });
+    window.addEventListener("keyup", (e) => {
+      this.keysDown.delete(e.key.toLowerCase());
+    });
+    window.addEventListener("blur", () => this.keysDown.clear());
+    overlay.addEventListener("contextmenu", (e) => e.preventDefault());
 
     const pick = (e) =>
       this.hits.find((h) =>
@@ -1077,10 +1182,19 @@ export class Galaxy {
     this.isDragging = () => Boolean(drag);
 
     overlay.onpointerdown = (e) => {
-      if (e.button !== 0) return;
+      if (e.button !== 0 && e.button !== 2) return;
       this.touring = false;
+      if (CAM_MODES[this.camModeIdx].id === "director") this.setCamMode("orbit");
       overlay.setPointerCapture(e.pointerId);
-      drag = { x: e.clientX, y: e.clientY, yaw: this.targetYaw, pitch: this.targetPitch, moved: false };
+      drag = {
+        btn: e.button,
+        x: e.clientX,
+        y: e.clientY,
+        yaw: this.targetYaw,
+        pitch: this.targetPitch,
+        center: [...this.targetCenter],
+        moved: false,
+      };
     };
 
     overlay.onpointermove = (e) => {
@@ -1094,8 +1208,17 @@ export class Galaxy {
       const dy = e.clientY - drag.y;
       if (hypot(dx, dy) > 4) drag.moved = true;
       if (drag.moved) {
-        this.targetYaw = drag.yaw - dx * 0.0058;
-        this.targetPitch = clamp(drag.pitch + dy * 0.0048, -1.35, 1.35);
+        if (drag.btn === 2) {
+          // 右键拖拽：自由 3D 空间平移摄影机焦点
+          const panScale = this.camDist * 0.0018;
+          const cy = cos(this.camYaw), sy = sin(this.camYaw);
+          this.targetCenter[0] = drag.center[0] - dx * cy * panScale;
+          this.targetCenter[2] = drag.center[2] + dx * sy * panScale;
+          this.targetCenter[1] = drag.center[1] + dy * panScale;
+        } else {
+          this.targetYaw = drag.yaw - dx * 0.0058;
+          this.targetPitch = clamp(drag.pitch + dy * 0.0048, -1.35, 1.35);
+        }
       }
     };
 
@@ -1186,6 +1309,10 @@ export class Galaxy {
     this.groups = groupState(state);
     this.universeLayout = buildUniverseLayout(this.groups);
     this.targetEnergy = Number(state.summary?.dragon_energy ?? 0.2);
+    this.burnRate = Number(state.usage?.burn_rate_60s ?? 0);
+    const activeCnt = Number(state.summary?.active_agents ?? 0);
+    // 真实地磁指数 Kp (1.0 ~ 9.0)：由活跃 AI 数与 60s Token 燃速实时驱动主行星南北极极光！
+    this.kpIndex = clamp(1.2 + activeCnt * 1.1 + Math.log10(1 + this.burnRate) * 1.15, 1.0, 9.0);
 
     if (this.focus && !this.nodes.some((n) => n.id === this.focus)) this.focus = null;
     if (this.activeProjectKey && !this.groups.some((p) => p.key === this.activeProjectKey)) {
@@ -1208,12 +1335,21 @@ export class Galaxy {
 
     if (!this._initViewDone && this.groups.length > 0 && typeof window !== "undefined") {
       this._initViewDone = true;
-      const viewMode = new URLSearchParams(window.location.search).get("view");
+      const params = new URLSearchParams(window.location.search);
+      const viewMode = params.get("view");
+      const camParam = params.get("cam");
       if (viewMode === "galaxy") {
         this.enterGalaxy(this.groups[0].key);
       } else if (viewMode === "planet" && this.nodes.length > 0) {
         const best = this.nodes.find((n) => n.tokens?.total > 0) || this.nodes[0];
         this.enterPlanet(best.id);
+      }
+      if (camParam && this.setCamMode) {
+        this.setCamMode(camParam);
+        this.camYaw = this.targetYaw;
+        this.camPitch = this.targetPitch;
+        this.camDist = this.targetDist;
+        this.camTarget = [...this.targetCenter];
       }
     }
   }
@@ -1235,13 +1371,28 @@ export class Galaxy {
   }
 
   _step(dt) {
-    this.t += dt;
+    const tScale = TIME_SCALES[this.timeScaleIdx]?.val ?? 1.0;
+    const simDt = dt * tScale;
+    this.t += simDt;
+    this.realT = (this.realT || 0) + dt;
     const goalE = this.demo ? 0.92 : this.targetEnergy;
     this.energy += (goalE - this.energy) * (1 - exp(-dt * 2.5));
-    this.warp *= exp(-dt * 3.2);
+    this.warp *= exp(-dt * 3.8);
+
+    // WASD / QE 自由 3D 空间飞行平移（即使在定格 0× 下依然可 360° 自由漫游）
+    if (this.keysDown.size > 0) {
+      const spd = this.camDist * 0.65 * dt;
+      const cy = cos(this.camYaw), sy = sin(this.camYaw);
+      if (this.keysDown.has("w")) { this.targetCenter[0] -= sy * spd; this.targetCenter[2] -= cy * spd; }
+      if (this.keysDown.has("s")) { this.targetCenter[0] += sy * spd; this.targetCenter[2] += cy * spd; }
+      if (this.keysDown.has("a")) { this.targetCenter[0] -= cy * spd; this.targetCenter[2] += sy * spd; }
+      if (this.keysDown.has("d")) { this.targetCenter[0] += cy * spd; this.targetCenter[2] -= sy * spd; }
+      if (this.keysDown.has("e")) this.targetCenter[1] += spd * 0.7;
+      if (this.keysDown.has("q")) this.targetCenter[1] -= spd * 0.7;
+    }
 
     if (this.pulseAmp > 0.01) {
-      this.pulseRadius += dt * 0.72;
+      this.pulseRadius += simDt * 0.72;
       this.pulseAmp *= exp(-dt * 1.15);
       if (this.pulseRadius > 1.5) this.pulseAmp = 0;
     } else if (this.demo) {
@@ -1249,16 +1400,38 @@ export class Galaxy {
       this.pulseAmp = 0.85;
     }
 
-    if (this.spin && !this.isDragging()) {
-      this.orbit += dt * (this.demo ? 0.22 : 0.14);
-      this.targetYaw += dt * (this.far ? 0.06 : this.level === "planet" ? 0.055 : 0.038);
+    const mode = CAM_MODES[this.camModeIdx]?.id || "orbit";
+
+    if (this.spin && !this.isDragging() && mode !== "station") {
+      this.orbit += simDt * (this.demo ? 0.22 : 0.14);
+      this.targetYaw += simDt * (this.far ? 0.05 : this.level === "planet" ? 0.035 : 0.028);
+    }
+
+    // 电影运镜导演模式：自动在掠飞地平线 / 低轨伴飞 / 远轨全景之间平滑切换构图
+    if (mode === "director" && !this.isDragging()) {
+      const seg = Math.floor(this.realT / 12.0) % 3;
+      if (this.level === "planet") {
+        if (seg === 0) {
+          this.targetCenter = [0, 1.45, 0];
+          this.targetPitch = 0.07;
+          this.targetDist = 6.7;
+        } else if (seg === 1) {
+          this.targetCenter = [this.lastStationWorld[0] * 0.65, this.lastStationWorld[1] * 0.65, this.lastStationWorld[2] * 0.65];
+          this.targetPitch = 0.18;
+          this.targetDist = 7.4;
+        } else {
+          this.targetCenter = [0, 0.25, 0];
+          this.targetPitch = 0.34;
+          this.targetDist = 12.8;
+        }
+      }
     }
 
     // 宇宙巡游模式（在宇宙总览各星系之间平滑飞掠）
     if (this.touring && this.universeLayout.length > 0) {
       const segSec = 10.0;
-      const idx = Math.floor((this.t - this.depart) / segSec) % this.universeLayout.length;
-      const phase = ((this.t - this.depart) % segSec) / segSec;
+      const idx = Math.floor((this.realT - (this.depart || 0)) / segSec) % this.universeLayout.length;
+      const phase = ((this.realT - (this.depart || 0)) % segSec) / segSec;
       const targetItem = this.universeLayout[idx];
       this.targetCenter = [...targetItem.pos];
       const baseD = targetItem.isMain ? 15.5 : 11.2;
@@ -1266,7 +1439,7 @@ export class Galaxy {
       this.targetPitch = 0.34 + 0.16 * sin(phase * PI);
     }
 
-    const damp = 1 - exp(-dt * (this.touring ? 1.8 : 4.8));
+    const damp = 1 - exp(-dt * (this.touring || mode === "director" ? 1.8 : 4.8));
     this.camYaw += (this.targetYaw - this.camYaw) * damp;
     this.camPitch += (this.targetPitch - this.camPitch) * damp;
     this.camDist += (this.targetDist - this.camDist) * damp;
@@ -1277,10 +1450,27 @@ export class Galaxy {
 
   _buildCamera(width, height) {
     const aspect = width / max(1, height);
-    // 仅在切层跃迁瞬间触发极克制的镜头惯性微震，常态保持纪录片级绝对稳定参照系
+    const mode = CAM_MODES[this.camModeIdx]?.id || "orbit";
+
+    // 「空间站伴飞」POV 视角：机位紧贴 3D 金属空间站外侧，越过双离心环与太阳翼眺望弧形行星地平线！
+    if (mode === "station" && this.level === "planet") {
+      const st = this.lastStationWorld;
+      const stR = Math.hypot(st[0], st[2]) || 4.55;
+      const rx = st[0] / stR, rz = st[2] / stR;
+      const tx = -rz, tz = rx; // 轨道切线方向
+      const eye = [
+        st[0] + rx * 1.45 - tx * 1.35,
+        st[1] + 0.58,
+        st[2] + rz * 1.45 - tz * 1.35,
+      ];
+      // 镜头越过空间站核心看向行星明亮弧形地平线
+      const lookTarget = [st[0] * 0.25, st[1] * 0.25 + 0.2, st[2] * 0.25];
+      return createCameraFrame(eye, lookTarget, [0, 1, 0], 48.0, aspect, 0.15, 260.0);
+    }
+
     const shakeAmp = this.warp * 0.009;
-    const shakeYaw = shakeAmp * sin(this.t * 42.0);
-    const shakePitch = shakeAmp * cos(this.t * 35.0);
+    const shakeYaw = shakeAmp * sin((this.realT || this.t) * 42.0);
+    const shakePitch = shakeAmp * cos((this.realT || this.t) * 35.0);
     const breathPitch = this.camPitch + shakePitch + (this.spin ? 0.012 * sin(this.orbit * 0.7) : 0);
     const cp = cos(breathPitch), sp = sin(breathPitch);
     const cy = cos(this.camYaw + shakeYaw), sy = sin(this.camYaw + shakeYaw);
@@ -1336,8 +1526,8 @@ export class Galaxy {
     if (this.gl && this.renderer) {
       this.renderer.beginFrame(pw, ph);
 
-      // 静止无漂移深空穹顶（与 3D 矩阵 100% 共享 tanHalfFovY；仅在 L3 行星近轨呈现强烈太阳炫光）
-      this.renderer.drawSky(cam, this.t, this.warp, CINEMA_SUN_DIR, this.level === "planet");
+      // 真实物理动态深空穹顶（无接缝银河尘埃裂谷 + 普朗克黑体多色恒星 + 脉冲星喷流 + 彗星双尾 + 太阳光学）
+      this.renderer.drawSky(cam, this.t, this.warp, CINEMA_SUN_DIR, this.level === "planet", this.energy);
 
       const activeProj = this.groups.find((g) => g.key === this.activeProjectKey);
       const qualityGain = this.quality === "ultra" ? 0.68 : this.quality === "eco" ? 1.55 : 1.0;
@@ -1440,7 +1630,7 @@ export class Galaxy {
             ? 0.95 + this.pulseAmp * 0.30
             : 0.48 + this.energy * 0.25;
 
-          // 1) GPU 写实行星（写入精确 gl_FragDepth 到硬件深度缓冲）
+          // 1) GPU 写实行星（写入精确 gl_FragDepth 到硬件深度缓冲 + 地磁极光 Aurora + 云影浮雕）
           this.renderer.drawHeroPlanet3D(cam, this.t, {
             pos: [0, 0, 0],
             radius: planetR,
@@ -1451,18 +1641,22 @@ export class Galaxy {
             ringCol: [0.84, 0.80, 0.72],
             hasRing: true,
             enginePower,
+            auroraPower: clamp((this.kpIndex - 1.0) / 5.5, 0.25, 1.35),
+            isMoon: false,
             seed: (hashStr(mainNode.id) % 1000) * 0.01,
           });
 
-          // 2) 主对话真 3D 金属空间站（开普勒低轨公转，绕到行星背后自动硬件深度遮挡 + 进入本影太阳翼熄灭！）
+          // 2) 主对话真 3D 金属空间站（开普勒低轨公转 + 硬件深度遮挡 + 本影遮阳 + 上下文热控散热发光！）
           const mainStR = 4.55;
-          const mainStOmega = 1.65 / pow(mainStR, 1.5); // 真实开普勒角速度 ω ∝ r^(-3/2)
+          const mainStOmega = 1.65 / pow(mainStR, 1.5);
           const mainStAng = this.t * mainStOmega + 0.55;
           const mainStPos = [cos(mainStAng) * mainStR, sin(mainStAng) * 0.85 + 0.72, sin(mainStAng) * mainStR];
+          this.lastStationWorld = mainStPos;
+          const mainCtxRatio = Number(mainNode.context?.ratio ?? 0);
           const mainStatusRgb =
-            mainNode.context?.ratio >= 0.9
+            mainCtxRatio >= 0.9
               ? [1.0, 0.36, 0.32]
-              : mainNode.context?.ratio >= 0.7
+              : mainCtxRatio >= 0.7
               ? [1.0, 0.76, 0.36]
               : [0.46, 0.92, 0.86];
           this.renderer.drawStationMesh3D(cam, this.t, {
@@ -1473,21 +1667,44 @@ export class Galaxy {
             planetAtmo: atmoRgb,
             statusColor: mainStatusRgb,
             signalPulse: hot ? 1.0 : this.pulseAmp,
+            thermalLoad: mainCtxRatio,
           });
 
-          // 3) 每颗子对话卫星专属真 3D 金属空间站（同步参与硬件深度遮挡与行星本影）
+          // 3) 每颗子对话卫星（真 3D WebGL2 GPU 卫星 + 真实月食铜红本影！）及其专属真 3D 金属子空间站
           moons.forEach((moon, mi) => {
             const orbitR = 7.2 + mi * 2.45;
             const tiltY = (mi % 2 === 0 ? 1 : -1) * (0.15 + (mi % 3) * 0.07);
             const speed = 2.4 / pow(orbitR, 1.5);
             const ang = this.t * speed + mi * (TAU / max(1, moons.length)) + 0.9;
             const mWorld = [cos(ang) * orbitR, sin(ang) * orbitR * tiltY, sin(ang) * orbitR];
+            const mPal = mi % 2 === 1 ? PLANET_PALETTES.titan : PLANET_PALETTES[moon.agent_id] || PLANET_PALETTES.default;
+            const moonWorldR = 0.42 + (mi % 2) * 0.10;
+
+            // GPU 渲染真 3D 子卫星（共享硬件深度缓冲，进入主行星阴影锥时呈现真实铜红血月月食！）
+            this.renderer.drawHeroPlanet3D(cam, this.t + mi * 1.7, {
+              pos: mWorld,
+              radius: moonWorldR,
+              sunDir: CINEMA_SUN_DIR,
+              colorLit: hexToRgb01(mPal.lit, [0.88, 0.78, 0.62]),
+              colorMid: hexToRgb01(mPal.mid, [0.58, 0.42, 0.24]),
+              atmoCol: mi % 2 === 1 ? [0.92, 0.64, 0.32] : [0.42, 0.66, 0.92],
+              ringCol: [0.8, 0.76, 0.7],
+              hasRing: false,
+              enginePower: 0.0,
+              auroraPower: 0.0,
+              isMoon: true,
+              eclipsePos: [0, 0, 0],
+              eclipseRadius: planetR,
+              seed: (hashStr(moon.id) % 1000) * 0.01,
+            });
+
             const msAng = this.t * 0.52 + mi * 2.1;
             const msPos = [mWorld[0] + cos(msAng) * 1.15, mWorld[1] + 0.28, mWorld[2] + sin(msAng) * 1.15];
+            const mCtxRatio = Number(moon.context?.ratio ?? 0);
             const mStatusRgb =
-              moon.context?.ratio >= 0.9
+              mCtxRatio >= 0.9
                 ? [1.0, 0.36, 0.32]
-                : moon.context?.ratio >= 0.7
+                : mCtxRatio >= 0.7
                 ? [1.0, 0.76, 0.36]
                 : [0.46, 0.92, 0.86];
             this.renderer.drawStationMesh3D(cam, this.t + mi * 1.3, {
@@ -1498,6 +1715,7 @@ export class Galaxy {
               planetAtmo: atmoRgb,
               statusColor: mStatusRgb,
               signalPulse: isActiveNode(moon) ? 1.0 : 0.0,
+              thermalLoad: mCtxRatio,
             });
           });
         }
@@ -1858,14 +2076,20 @@ export class Galaxy {
         }
       }
 
-      const moonR = clamp(mSc.scale * 0.34, 6.5, 18.0);
+      const moonWorldR = 0.42 + (mi % 2) * 0.10;
+      const moonR = max(8.0, mSc.scale * moonWorldR);
       drawables.push({
         depth: mSc.w,
         draw: () => {
-          drawPlanet3D(c, mSc.x, mSc.y, moonR, moon, this.t + mi, this.focus === moon.id || this.hover === moon.id, {
-            isMoon: true,
-            moonIdx: mi,
-          });
+          // WebGL2 启用时子卫星已由 GPU 真 3D 渲染（含真实月食），此处仅作 2D 降级与命中/取景标注
+          if (!gpuHeroActive) {
+            drawPlanet3D(c, mSc.x, mSc.y, clamp(moonR, 6.5, 22.0), moon, this.t + mi, this.focus === moon.id || this.hover === moon.id, {
+              isMoon: true,
+              moonIdx: mi,
+            });
+          } else if (this.focus === moon.id || this.hover === moon.id) {
+            drawViewfinderReticle(c, mSc.x, mSc.y, moonR + 6, "rgba(255, 214, 150, 0.82)", 0.95);
+          }
           hits.unshift({ x: mSc.x, y: mSc.y, r: max(15, moonR + 4), n: moon, p: proj });
 
           if (!clean) {
@@ -1918,7 +2142,12 @@ export class Galaxy {
       const cTxt = cVal != null ? formatCost(cVal, cCur) : "未定价";
       line = `${hovNode.agent_label} · ${hovNode.action_text}  |  上下文 ${ctxP}  ·  缓存 ${formatCompact(cSum)}  ·  消耗 ${formatCompact(hovNode.tokens?.total || 0)}  ·  花费 ${cTxt}`;
     } else if (this.level === "planet" && planetEntry) {
-      line = `尺度 1:1 · 行星-卫星-近轨空间站 (km)  |  主星球 ${planetEntry.root.agent_label} · 环绕 ${countHint} 颗子卫星  ·  滚轮可贴近观察空间站  ·  Backspace 返回星系`;
+      const ecl = computeEclipseState(this.lastStationWorld, 3.25);
+      const altKm = Math.round((Math.hypot(this.lastStationWorld[0], this.lastStationWorld[1], this.lastStationWorld[2]) - 3.25) * 310);
+      const velKms = (7.68 * Math.sqrt(4.55 / max(3.6, Math.hypot(this.lastStationWorld[0], this.lastStationWorld[2])))).toFixed(2);
+      const modeLbl = CAM_MODES[this.camModeIdx]?.label || "自由轨道";
+      const timeLbl = TIME_SCALES[this.timeScaleIdx]?.label || "1×";
+      line = `ALT ${altKm} km · VEL ${velKms} km/s · ${ecl} · Kp ${this.kpIndex.toFixed(1)}  |  视角 ${modeLbl} (1-5) · 流速 ${timeLbl} (T) · 右键/WASD漫游 · Backspace返回`;
     } else if (this.level === "galaxy" && proj) {
       line = `尺度 1:1 · 十万光年星系盘面 (kly)  |  ${proj.name} · ${countHint} 个主对话恒星系（共 ${proj.nodes.length} 对话）  ·  点击降临星球  ·  Backspace 返回宇宙`;
     } else if (hovProj) {
