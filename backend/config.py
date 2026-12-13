@@ -111,4 +111,4 @@ class AppConfig:
     port: int = 0  # 0 表示自动选择随机空闲端口
     poll_active_sec: float = 0.65
     poll_idle_sec: float = 1.6
-    max_recent_sessions: int = 40
+    max_recent_sessions: int = 240

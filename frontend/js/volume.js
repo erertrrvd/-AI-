@@ -436,6 +436,7 @@ uniform vec3 uCamFwd;
 uniform float uAspect;
 uniform float uTime;
 uniform float uEnergy;
+uniform float uWarp;
 uniform sampler2D uSkyDeep;
 uniform sampler2D uSkyNebula;
 uniform float uSkyReady;
@@ -447,30 +448,50 @@ float hash3(vec3 p) {
   return fract((p.x + p.y) * p.z);
 }
 
-// 球面镜像无缝 UV，消除经度接缝与拉伸，让 JWST 真实照片铺满 360° 3D 宇宙穹顶
-vec2 triplanarSkyUv(vec2 uv) {
+float noise3(vec3 p) {
+  vec3 i = floor(p);
+  vec3 f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(mix(hash3(i + vec3(0,0,0)), hash3(i + vec3(1,0,0)), f.x),
+        mix(hash3(i + vec3(0,1,0)), hash3(i + vec3(1,1,0)), f.x), f.y),
+    mix(mix(hash3(i + vec3(0,0,1)), hash3(i + vec3(1,0,1)), f.x),
+        mix(hash3(i + vec3(0,1,1)), hash3(i + vec3(1,1,1)), f.x), f.y),
+    f.z
+  );
+}
+
+vec2 mirrorUv(vec2 uv) {
   vec2 m = mod(uv, 2.0);
   return vec2(m.x > 1.0 ? 2.0 - m.x : m.x, m.y > 1.0 ? 2.0 - m.y : m.y);
 }
 
 vec3 sampleWebbDome(vec3 dir, float t) {
-  // 球面经纬度投影 + 极慢宇宙漂移
-  float lon = atan(dir.z, dir.x) / 6.2831853 + 0.5 + t * 0.0022;
+  float lon = atan(dir.z, dir.x) / 6.2831853 + 0.5;
   float lat = asin(clamp(dir.y, -1.0, 1.0)) / 3.1415926 + 0.5;
 
-  // 层 1：JWST 韦伯首个超深场 SMACS 0723 实拍（覆盖全 360° 穹顶，带来真实遥远星系与光学星芒）
-  vec2 uvDeep = triplanarSkyUv(vec2(lon * 3.0, lat * 2.0));
+  // 层 1：JWST 韦伯首个超深场 SMACS 0723 实拍（极慢深空视差漂移）
+  vec2 uvDeep = mirrorUv(vec2((lon + t * 0.0028) * 3.0, lat * 2.0));
   vec3 deep = texture(uSkyDeep, uvDeep).rgb;
-  // 压暗背景噪点、突出真实遥远星系与恒星对比度
-  deep = pow(max(deep, vec3(0.0)), vec3(1.22)) * 0.78;
+  deep = pow(max(deep, vec3(0.0)), vec3(1.18)) * 0.82;
 
-  // 层 2：JWST 船底座「宇宙悬崖」星云实拍（柔和铺展在倾斜银道带区域，营造震撼纪录片星云层次）
-  float band = exp(-abs(dir.y * 0.80 + dir.x * 0.42 - dir.z * 0.25) * 3.1);
-  vec2 uvNeb = triplanarSkyUv(vec2(lon * 2.0 + 0.25, clamp(lat * 1.45 - 0.22, 0.0, 1.0)));
+  // 层 2：JWST 船底座「宇宙悬崖」星云实拍（带动态流体星云扰动与柔和呼吸脉动）
+  float band = exp(-abs(dir.y * 0.78 + dir.x * 0.42 - dir.z * 0.25) * 2.8);
+  float swirl = noise3(dir * 3.2 + vec3(t * 0.035, -t * 0.02, t * 0.028));
+  vec2 uvNeb = mirrorUv(vec2(
+    (lon - t * 0.0045) * 2.0 + 0.25 + (swirl - 0.5) * 0.035,
+    clamp(lat * 1.45 - 0.22 + (swirl - 0.5) * 0.025, 0.0, 1.0)
+  ));
   vec3 neb = texture(uSkyNebula, uvNeb).rgb;
-  neb = pow(max(neb, vec3(0.0)), vec3(1.38)) * (0.42 + uEnergy * 0.14);
+  float breath = 0.44 + 0.10 * sin(t * 0.45 + swirl * 4.0) + uEnergy * 0.16;
+  neb = pow(max(neb, vec3(0.0)), vec3(1.32)) * breath;
 
-  return deep + neb * band;
+  // 层 3：动态流动的电离星际气体薄纱（随时间真实游弋，让背景始终鲜活）
+  float gasFlow = noise3(dir * 4.5 + vec3(t * 0.055, t * 0.025, -t * 0.04));
+  float gasMask = smoothstep(0.45, 0.86, gasFlow) * band;
+  vec3 auroraGas = mix(vec3(0.04, 0.14, 0.26), vec3(0.22, 0.09, 0.16), swirl) * gasMask * 0.52;
+
+  return deep + neb * band + auroraGas;
 }
 
 vec3 deepFieldStars(vec3 dir, float scale, float threshold, float sharpness, float t) {
@@ -482,21 +503,26 @@ vec3 deepFieldStars(vec3 dir, float scale, float threshold, float sharpness, flo
   vec3 jitter = vec3(hash3(cell + 11.7), hash3(cell + 23.4), hash3(cell + 37.1)) - 0.5;
   float d = length(f - jitter * 0.72);
   float star = exp(-d * d * sharpness);
-  float tw = 0.84 + 0.16 * sin(t * 2.1 + h * 150.0);
-  vec3 tint = mix(vec3(0.68, 0.85, 1.0), vec3(1.0, 0.84, 0.62), fract(h * 29.7));
-  return tint * star * tw * pow(smoothstep(threshold, 1.0, h), 1.4);
+  float tw = 0.76 + 0.24 * sin(t * 2.8 + h * 150.0);
+  vec3 tint = mix(vec3(0.68, 0.86, 1.0), vec3(1.0, 0.84, 0.62), fract(h * 29.7));
+  return tint * star * tw * pow(smoothstep(threshold, 1.0, h), 1.35);
 }
 
 void main() {
   vec2 ndc = vUv * 2.0 - 1.0;
-  vec3 dir = normalize(uCamFwd + uCamRight * (ndc.x * uAspect * 0.52) + uCamUp * (ndc.y * 0.52));
+  // 星际跃迁（切换宇宙/星系/星球层级）时的径向微拉伸星光感
+  vec2 warpedNdc = ndc * (1.0 - uWarp * 0.09);
+  vec3 dir = normalize(uCamFwd + uCamRight * (warpedNdc.x * uAspect * 0.52) + uCamUp * (warpedNdc.y * 0.52));
 
   vec3 col = vec3(0.004, 0.007, 0.016);
   if (uSkyReady > 0.5) {
     col += sampleWebbDome(dir, uTime);
   }
-  // 叠加一层超锐利微星，增强 3D 旋转时的细腻星光闪烁
-  col += deepFieldStars(dir, 220.0, 0.972, 95.0, uTime) * 0.36;
+  col += deepFieldStars(dir, 190.0, 0.968, 88.0, uTime) * 0.48;
+
+  // 跃迁瞬间的柔和冷蓝径向星云闪晕
+  float rad = length(ndc);
+  col += vec3(0.18, 0.45, 0.75) * smoothstep(0.25, 1.15, rad) * uWarp * 0.26;
 
   float vig = 1.0 - dot(ndc, ndc) * 0.16;
   fragColor = vec4(col * vig, 1.0);
@@ -662,6 +688,7 @@ export class CosmicRenderer {
       aspect: gl.getUniformLocation(this.skyProg, "uAspect"),
       time: gl.getUniformLocation(this.skyProg, "uTime"),
       energy: gl.getUniformLocation(this.skyProg, "uEnergy"),
+      warp: gl.getUniformLocation(this.skyProg, "uWarp"),
       skyDeep: gl.getUniformLocation(this.skyProg, "uSkyDeep"),
       skyNebula: gl.getUniformLocation(this.skyProg, "uSkyNebula"),
       skyReady: gl.getUniformLocation(this.skyProg, "uSkyReady"),
@@ -765,7 +792,7 @@ export class CosmicRenderer {
     return tex;
   }
 
-  drawSky(camRight, camUp, camFwd, aspect, time, energy) {
+  drawSky(camRight, camUp, camFwd, aspect, time, energy, warp = 0.0) {
     const gl = this.gl;
     gl.disable(gl.BLEND);
     gl.useProgram(this.skyProg);
@@ -775,6 +802,7 @@ export class CosmicRenderer {
     gl.uniform1f(this.skyU.aspect, aspect);
     gl.uniform1f(this.skyU.time, time);
     gl.uniform1f(this.skyU.energy, energy);
+    gl.uniform1f(this.skyU.warp, warp);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.skyDeepTex);
     gl.uniform1i(this.skyU.skyDeep, 0);

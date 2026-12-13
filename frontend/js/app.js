@@ -67,7 +67,41 @@ const scene = new Galaxy($("dragon-gl"), $("overlay-2d"), {
       renderEventStream(appState.currentState);
     }
   },
+  onLayerChange: (info) => updateLayerBreadcrumb(info),
 });
+
+function updateLayerBreadcrumb({ level, projectKey, projectName, planetTitle }) {
+  const bUni = $("crumb-universe");
+  const s1 = $("crumb-sep-1");
+  const bGal = $("crumb-galaxy");
+  const s2 = $("crumb-sep-2");
+  const bPla = $("crumb-planet");
+  if (!bUni) return;
+
+  bUni.classList.toggle("active", level === "universe");
+  bUni.onclick = () => scene.enterUniverse();
+
+  if (level === "galaxy" || level === "planet") {
+    s1.classList.remove("hidden");
+    bGal.classList.remove("hidden");
+    bGal.textContent = `🌀 ${projectName || "项目星系"}`;
+    bGal.classList.toggle("active", level === "galaxy");
+    bGal.onclick = () => projectKey && scene.enterGalaxy(projectKey);
+  } else {
+    s1.classList.add("hidden");
+    bGal.classList.add("hidden");
+  }
+
+  if (level === "planet") {
+    s2.classList.remove("hidden");
+    bPla.classList.remove("hidden");
+    bPla.textContent = `🪐 ${planetTitle || "主对话星球"}`;
+    bPla.classList.add("active");
+  } else {
+    s2.classList.add("hidden");
+    bPla.classList.add("hidden");
+  }
+}
 
 function getScopedNodes(state) {
   const all = state.nodes || [];
