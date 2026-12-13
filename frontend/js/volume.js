@@ -468,70 +468,66 @@ float fbm(vec3 p) {
   return v;
 }
 
-// 球面超深场微星层（零顶点开销，呈现望远镜长曝光的无穷深空星尘）
-vec3 deepFieldStars(vec3 dir, float scale, float threshold, float t) {
+// 球面超深场锐利星野（3 层多尺度，呈现 NASA / JWST 纪录片级浩瀚锐利星空）
+vec3 deepFieldStars(vec3 dir, float scale, float threshold, float sharpness, float t) {
   vec3 p = dir * scale;
   vec3 cell = floor(p);
   vec3 f = fract(p) - 0.5;
   float h = hash3(cell);
   if (h < threshold) return vec3(0.0);
   vec3 jitter = vec3(hash3(cell + 11.7), hash3(cell + 23.4), hash3(cell + 37.1)) - 0.5;
-  float d = length(f - jitter * 0.65);
-  float star = exp(-d * d * 55.0);
-  float tw = 0.78 + 0.22 * sin(t * 2.2 + h * 120.0);
-  // 混合蓝白恒星与红移暖橙遥远星系点
-  vec3 tint = mix(vec3(0.68, 0.84, 1.0), vec3(1.0, 0.72, 0.48), fract(h * 17.3));
-  return tint * star * tw * smoothstep(threshold, 1.0, h);
+  float d = length(f - jitter * 0.72);
+  float star = exp(-d * d * sharpness);
+  float tw = 0.84 + 0.16 * sin(t * 2.1 + h * 150.0);
+  float spec = fract(h * 29.7);
+  vec3 tint = spec < 0.25 ? vec3(0.62, 0.82, 1.0)
+            : spec < 0.65 ? vec3(0.95, 0.97, 1.0)
+            : spec < 0.88 ? vec3(1.0, 0.86, 0.64)
+            : vec3(1.0, 0.64, 0.52);
+  float mag = pow(smoothstep(threshold, 1.0, h), 1.45);
+  return tint * star * tw * mag;
 }
 
 void main() {
   vec2 ndc = vUv * 2.0 - 1.0;
   vec3 dir = normalize(uCamFwd + uCamRight * (ndc.x * uAspect * 0.52) + uCamUp * (ndc.y * 0.52));
 
-  // 1) 主银道面光带 + 副星云云墙（带缓慢流动的宇宙星际尘埃）
-  float plane = dir.y * 0.78 + dir.x * 0.46 - dir.z * 0.28;
-  float band = exp(-abs(plane) * 3.4);
-  float wideHalo = exp(-abs(plane) * 1.35);
+  // 1) 高精细度域扭曲（Domain-Warped fBM）银河尘埃带与丝状星云
+  float plane = dir.y * 0.76 + dir.x * 0.48 - dir.z * 0.26;
+  float band = exp(-abs(plane) * 3.8);
+  float wideHalo = exp(-abs(plane) * 1.45);
 
-  vec3 drift = vec3(uTime * 0.011, -uTime * 0.007, uTime * 0.009);
-  float n1 = fbm(dir * 2.5 + drift);
-  float n2 = fbm(dir * 5.6 - drift * 1.4 + vec3(n1 * 0.9));
-  float n3 = fbm(dir * 10.5 + vec3(3.2, -1.7, 5.4));
+  vec3 drift = vec3(uTime * 0.008, -uTime * 0.005, uTime * 0.007);
+  float w1 = fbm(dir * 2.4 + drift);
+  float w2 = fbm(dir * 4.8 + vec3(w1 * 1.35, -w1 * 0.9, w1 * 1.1) - drift * 0.8);
+  float filaments = fbm(dir * 9.6 + vec3(w2 * 1.6) + vec3(2.1, -3.4, 1.8));
+  float fineDust = fbm(dir * 18.0 + vec3(w1 * 2.0));
 
-  // 船底座 / 创生之柱风格的深空电离星云区域
-  float carina = smoothstep(0.45, 0.85, fbm(dir * 2.1 + vec3(4.2, -2.1, 1.5) + drift * 0.6));
-  float lagoon = smoothstep(0.50, 0.88, fbm(dir * 3.1 - vec3(2.8, 3.3, -4.1) - drift * 0.5));
-
-  vec3 abyss    = vec3(0.005, 0.009, 0.022);
-  vec3 deepBlue = vec3(0.028, 0.068, 0.165);
-  vec3 cyanGas  = vec3(0.055, 0.165, 0.245);
-  vec3 roseHII  = vec3(0.215, 0.068, 0.142);
-  vec3 goldCore = vec3(0.275, 0.175, 0.095);
+  // 真实宇宙深空极黑高对比基底 + 细腻银河尘埃与电离氢星云
+  vec3 abyss    = vec3(0.003, 0.006, 0.014);
+  vec3 deepBlue = vec3(0.024, 0.056, 0.140);
+  vec3 tealNeb  = vec3(0.042, 0.125, 0.195);
+  vec3 roseHII  = vec3(0.185, 0.055, 0.118);
+  vec3 warmCore = vec3(0.240, 0.152, 0.082);
 
   vec3 col = abyss;
-  col += deepBlue * wideHalo * (0.35 + 0.85 * n1);
-  col += cyanGas * carina * wideHalo * 0.52;
-  col += roseHII * smoothstep(0.42, 0.82, n2) * (band * 0.78 + lagoon * 0.38);
-  col += goldCore * smoothstep(0.50, 0.88, n1 * n2 * 1.55) * band * (0.68 + uEnergy * 0.35);
+  col += deepBlue * wideHalo * (0.28 + 0.78 * w1);
+  col += tealNeb * smoothstep(0.42, 0.84, w2) * wideHalo * 0.45;
+  col += roseHII * smoothstep(0.46, 0.85, filaments) * band * 0.72;
+  col += warmCore * smoothstep(0.48, 0.88, w1 * w2 * 1.55) * band * (0.62 + uEnergy * 0.30);
 
-  // 2) 真实银河暗尘埃吸收裂谷（Dark Dust Rifts，纪录片级层次关键！）
-  float rift = smoothstep(0.44, 0.68, fbm(dir * 6.8 + vec3(n1 * 1.2) + 2.4));
-  float darkCore = exp(-abs(plane + (n1 - 0.5) * 0.14) * 9.5);
-  col *= (1.0 - rift * darkCore * 0.72);
-  col *= (1.0 - smoothstep(0.55, 0.82, n3) * band * 0.32);
+  // 2) 锐利丝状暗星云裂谷（真实银河 Dark Dust Lanes）
+  float riftMask = exp(-abs(plane + (w1 - 0.5) * 0.16) * 11.5);
+  float riftDetail = smoothstep(0.38, 0.72, filaments * 0.7 + fineDust * 0.45);
+  col *= (1.0 - riftMask * riftDetail * 0.82);
 
-  // 3) 遥远星系团引力透镜微弱弯曲弧（JWST SMACS 0723 风格点缀）
-  vec3 lensCenter = normalize(vec3(-0.42, 0.26, -0.87));
-  float ld = length(dir - lensCenter);
-  float lensRing = exp(-pow((ld - 0.115) * 95.0, 2.0)) * smoothstep(-0.2, 0.7, sin(atan(dir.y - lensCenter.y, dir.x - lensCenter.x) * 3.0 + 1.2));
-  col += vec3(0.95, 0.62, 0.38) * lensRing * 0.28;
+  // 3) 三层多尺度超深场锐利星空（远、中、极远红移微星，打造浩瀚无垠真实宇宙）
+  col += deepFieldStars(dir, 120.0, 0.962, 72.0, uTime) * 0.82;
+  col += deepFieldStars(dir, 230.0, 0.968, 95.0, uTime * 0.85) * 0.50;
+  col += deepFieldStars(dir, 410.0, 0.974, 110.0, uTime * 0.65) * 0.26;
 
-  // 4) 双层球面超深场无穷微星尘
-  col += deepFieldStars(dir, 145.0, 0.968, uTime) * 0.55;
-  col += deepFieldStars(dir, 260.0, 0.978, uTime * 0.8) * 0.32;
-
-  // 柔和电影镜头渐晕
-  float vig = 1.0 - dot(ndc, ndc) * 0.16;
+  // 轻微光学暗角
+  float vig = 1.0 - dot(ndc, ndc) * 0.15;
   fragColor = vec4(col * vig, 1.0);
 }
 `;

@@ -1251,3 +1251,13 @@ body.clean #deep-field{opacity:.52}
   .brand-en, .mini-kpi:last-child { display: none !important; }
   .hud-btn { padding: 4px 7px !important; font-size: 11.5px !important; }
 }
+
+/* 修复详情抽屉顶部裁切问题，在沉浸宽屏下优雅舒展 */
+.detail-drawer {
+  top: 68px !important;
+  right: 14px !important;
+  max-height: calc(100vh - 88px);
+}
+.wide .detail-drawer {
+  bottom: 24px !important;
+}

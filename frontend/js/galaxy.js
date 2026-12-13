@@ -19,7 +19,7 @@ import {
   mat4Perspective,
   project3D,
 } from "./volume.js";
-import { stateLabel } from "./formatter.js";
+import { formatCompact, formatCost, stateLabel } from "./formatter.js";
 
 const { sin, cos, PI, abs, min, max, hypot, exp, pow } = Math;
 const TAU = PI * 2;
@@ -193,15 +193,160 @@ function drawGlow(c, x, y, r, col) {
   c.fill();
 }
 
+// 不同 AI Agent 对应的真实 3D 行星大气与地貌配色方案
+const PLANET_PALETTES = {
+  antigravity: {
+    lit: "#d7c8ff",
+    mid: "#6e52c9",
+    dark: "#130d2b",
+    band: "rgba(186, 232, 255, 0.28)",
+    atmo: "rgba(173, 145, 255, 0.72)",
+  },
+  codex: {
+    lit: "#c8f0ff",
+    mid: "#2b78c7",
+    dark: "#08172e",
+    band: "rgba(196, 244, 255, 0.30)",
+    atmo: "rgba(88, 203, 255, 0.75)",
+  },
+  kimi_code: {
+    lit: "#f2f7fc",
+    mid: "#7d92ab",
+    dark: "#141c28",
+    band: "rgba(255, 255, 255, 0.24)",
+    atmo: "rgba(216, 234, 252, 0.62)",
+  },
+  deepseek_harness: {
+    lit: "#a9c4ff",
+    mid: "#294ab8",
+    dark: "#09102b",
+    band: "rgba(255, 198, 134, 0.25)",
+    atmo: "rgba(100, 134, 255, 0.74)",
+  },
+  default: {
+    lit: "#c8f7ef",
+    mid: "#2e8b89",
+    dark: "#081c22",
+    band: "rgba(214, 255, 246, 0.25)",
+    atmo: "rgba(120, 238, 224, 0.68)",
+  },
+};
+
+/**
+ * 绘制真实 3D 质感对话星球：
+ * - 球面昼夜明暗（来自星系银心方向的光照）+ 大气瑞利散射边缘辉光
+ * - 动态缓慢流转的行星云带纹理
+ * - 高消耗（>=1M Token）或活跃协作星球附带倾斜 3D 冰尘行星环
+ */
+function drawPlanet3D(c, px, py, radius, node, time, isSelected) {
+  const pal = PLANET_PALETTES[node.agent_id] || PLANET_PALETTES.default;
+  const hot = isActiveNode(node);
+  const hasRing = (node.tokens?.total || 0) >= 1_000_000 || hot;
+  const tilt = ((hashStr(node.id) % 100) / 100 - 0.5) * 0.7 - 0.28;
+
+  c.save();
+  c.translate(px, py);
+
+  // 1) 后半段行星冰尘环（被球体遮挡的部分）
+  if (hasRing && radius >= 5.5) {
+    c.save();
+    c.rotate(tilt);
+    c.beginPath();
+    c.ellipse(0, 0, radius * 1.95, radius * 0.52, 0, PI, TAU);
+    c.strokeStyle = hot ? "rgba(182, 238, 255, 0.48)" : "rgba(185, 206, 236, 0.28)";
+    c.lineWidth = max(1.2, radius * 0.16);
+    c.stroke();
+    c.restore();
+  }
+
+  // 2) 外层大气散射辉光
+  drawGlow(c, 0, 0, radius * (hot ? 2.4 : 1.75), hot ? pal.atmo : pal.atmo.replace(/0\.\d+\)$/, "0.34)"));
+
+  // 3) 球体本体（3D 偏心径向光照渐变：左上受光，右下深邃夜面）
+  c.save();
+  c.beginPath();
+  c.arc(0, 0, radius, 0, TAU);
+  c.clip();
+
+  const bodyGrad = c.createRadialGradient(
+    -radius * 0.38,
+    -radius * 0.36,
+    radius * 0.08,
+    radius * 0.12,
+    radius * 0.14,
+    radius * 1.25
+  );
+  bodyGrad.addColorStop(0, pal.lit);
+  bodyGrad.addColorStop(0.45, pal.mid);
+  bodyGrad.addColorStop(0.84, pal.dark);
+  bodyGrad.addColorStop(1, "#03060f");
+  c.fillStyle = bodyGrad;
+  c.fillRect(-radius, -radius, radius * 2, radius * 2);
+
+  // 动态缓慢自转的行星云带
+  if (radius >= 5.0) {
+    c.rotate(tilt * 0.6);
+    const drift = (time * 0.12 + (hashStr(node.id) % 50)) % 1;
+    c.fillStyle = pal.band;
+    for (let b = -2; b <= 2; b++) {
+      const by = b * radius * 0.34 + sin(time * 0.4 + b) * radius * 0.04;
+      const bw = radius * (1.7 - abs(b) * 0.24);
+      const bh = max(1.1, radius * 0.13);
+      c.beginPath();
+      c.ellipse((drift - 0.5) * radius * 0.4, by, bw, bh, 0, 0, TAU);
+      c.fill();
+    }
+  }
+
+  // 晨昏线边缘大气边缘光（Rim Light）
+  const rimGrad = c.createRadialGradient(0, 0, radius * 0.72, 0, 0, radius);
+  rimGrad.addColorStop(0, "transparent");
+  rimGrad.addColorStop(1, pal.atmo);
+  c.fillStyle = rimGrad;
+  c.fillRect(-radius, -radius, radius * 2, radius * 2);
+  c.restore();
+
+  // 4) 前半段行星冰尘环（横跨星球正面）
+  if (hasRing && radius >= 5.5) {
+    c.save();
+    c.rotate(tilt);
+    c.beginPath();
+    c.ellipse(0, 0, radius * 1.95, radius * 0.52, 0, 0, PI);
+    c.strokeStyle = hot ? "rgba(210, 246, 255, 0.68)" : "rgba(202, 220, 246, 0.40)";
+    c.lineWidth = max(1.3, radius * 0.18);
+    c.stroke();
+    c.restore();
+  }
+
+  // 5) 待审批琥珀警示双环 / 选中准星环
+  if (node.live_state === "waiting_permission") {
+    const pulse = radius * 1.65 + sin(time * 6) * 2.2;
+    c.strokeStyle = "#ffc15e";
+    c.lineWidth = 1.8;
+    c.beginPath();
+    c.arc(0, 0, pulse, 0, TAU);
+    c.stroke();
+  } else if (isSelected) {
+    c.strokeStyle = "rgba(255, 224, 156, 0.85)";
+    c.lineWidth = 1.3;
+    c.setLineDash([4, 3]);
+    c.beginPath();
+    c.arc(0, 0, radius * 1.65 + 3, 0, TAU);
+    c.stroke();
+    c.setLineDash([]);
+  }
+
+  c.restore();
+}
+
 /**
  * 《流浪地球2》领航员国际空间站（Navigator ISS）硬科幻 3D 立体渲染：
  * - 长轴重型模块化核心舱 + 顶部高增益深空通讯碟 + 红色航空障碍频闪灯
- * - 标志性双层对转巨型离心重力环（带外圈舷窗暖白灯带 + 3D 上下文容量全息状态槽）
- * - 6 组重型双梁交叉轮辐桁架（Heavy Lattice Spokes）
- * - 垂直对称重型散热翼 / 太阳翼阵列
- * - 尾部重型矢量核聚变多喷口推进舱 + 冰蓝电离等离子尾焰脉冲
+ * - 外层主重力环：3D 上下文容量全息状态槽（CTX%）
+ * - 内层对转副环：3D 缓存占比能量槽（Cache / Total）
+ * - 6 组重型双梁交叉轮辐桁架 + 对称散热/太阳翼 + 尾部重型核聚变推进尾焰
  */
-function drawStation3D(c, vp, worldPos, unitSize, peak, time, width, height) {
+function drawStation3D(c, vp, worldPos, unitSize, peak, time, width, height, cacheRatio = null) {
   const center = project3D(vp, worldPos[0], worldPos[1], worldPos[2], width, height);
   if (!center || center.z > 1) return null;
 
@@ -347,7 +492,7 @@ function drawStation3D(c, vp, worldPos, unitSize, peak, time, width, height) {
     }
   }
 
-  // 5) 内层反向对转辅助离心环（精密工业双环特征）
+  // 5) 内层反向对转辅助离心环（精密工业双环特征 + 缓存占比能量槽）
   const innerSegs = 28;
   const innerSpin = -time * 0.58;
   c.beginPath();
@@ -362,9 +507,31 @@ function drawStation3D(c, vp, worldPos, unitSize, peak, time, width, height) {
       c.lineTo(pt.x, pt.y);
     }
   }
-  c.strokeStyle = "rgba(148, 174, 208, 0.55)";
+  c.strokeStyle = "rgba(148, 174, 208, 0.45)";
   c.lineWidth = max(1.4, pxScale * 0.11);
   c.stroke();
+
+  if (cacheRatio != null && cacheRatio > 0.01) {
+    const cSegs = max(2, Math.round(clamp(cacheRatio, 0, 1) * innerSegs));
+    c.beginPath();
+    let cStarted = false;
+    for (let i = 0; i <= cSegs; i++) {
+      const pt = projRingPt(subR, -PI * 0.5 + (i / innerSegs) * TAU, -0.26);
+      if (!pt) continue;
+      if (!cStarted) {
+        c.moveTo(pt.x, pt.y);
+        cStarted = true;
+      } else {
+        c.lineTo(pt.x, pt.y);
+      }
+    }
+    c.strokeStyle = "#62d6ff";
+    c.lineWidth = max(1.6, pxScale * 0.12);
+    c.shadowBlur = 8;
+    c.shadowColor = "#62d6ff";
+    c.stroke();
+    c.shadowBlur = 0;
+  }
 
   // 6) 领航员标志性外层巨型主重力环（厚重工业双层装甲 + 暖白舷窗灯带 + 3D 上下文容量能量槽）
   const segs = 36;
@@ -1114,42 +1281,152 @@ export class Galaxy {
 
       hits.unshift({ x: sc.x, y: sc.y, r: screenR * 0.72, p });
 
-      // 计算星系内每个 AI 会话的 3D 轨道卫星位置
+      // 每个对话（Session）都是一个真实 3D 星球，且每颗星球配有一座《流浪地球2》领航员空间站
       const sortedNodes = [...p.nodes].sort((a, b) => a.id.localeCompare(b.id));
-      const showNodes = this.solo === p.key || isMain || p.live.length > 0;
+      const isFocusedGalaxy = this.solo === p.key;
+      const showPlanets = isFocusedGalaxy || isMain || p.live.length > 0 || !this.far;
+
       sortedNodes.forEach((node, ni) => {
         const hot = isActiveNode(node);
-        const na = (ni / max(1, sortedNodes.length)) * TAU + this.t * (hot ? 0.36 : 0.12);
-        const nr = radius * (0.48 + 0.34 * ((ni % 3) / 2));
-        const ny = sin(na * 2 + ni) * radius * 0.12;
-        const np = project3D(vp, pos[0] + cos(na) * nr, pos[1] + ny, pos[2] + sin(na) * nr, W, H);
-        if (np) {
-          projNodes.set(node.id, { x: np.x, y: np.y, p, node });
-          if (!clean && showNodes && (hot || this.solo === p.key)) {
-            const col = node.live_state === "waiting_permission" ? "#ffbb55" : node.color || "#98d4ff";
-            const sel = node.id === this.focus;
-            drawGlow(c, np.x, np.y, hot ? 22 : 11, col + "90");
-            c.fillStyle = col;
+        const sel = node.id === this.focus;
+        const hov = this.hover === node.id;
+
+        // 稳定 3D 椭圆公转轨道参数（聚焦该星系时行星间距更舒展，便于观察每颗星球与专属空间站）
+        const orbitPhase = (ni / max(1, sortedNodes.length)) * TAU + (hashStr(node.id) % 100) * 0.02;
+        const na = orbitPhase + this.t * (hot ? 0.16 : 0.045);
+        const tier = ni % 3;
+        const nr = radius * (isFocusedGalaxy ? 0.58 + tier * 0.28 : 0.50 + tier * 0.22);
+        const ny = sin(na * 1.5 + ni * 1.1) * radius * 0.16;
+        const pWorld = [pos[0] + cos(na) * nr, pos[1] + ny, pos[2] + sin(na) * nr];
+        const np = project3D(vp, pWorld[0], pWorld[1], pWorld[2], W, H);
+        if (!np || np.z > 1) return;
+
+        projNodes.set(node.id, { x: np.x, y: np.y, p, node, world: pWorld });
+        if (clean || !showPlanets) return;
+
+        // 星球 3D 透视半径（按消耗体量微调大小，聚焦星系或活跃星球更宏大）
+        const tokTotal = node.tokens?.total || 0;
+        const sizeBoost = tokTotal > 5_000_000 ? 1.28 : tokTotal > 500_000 ? 1.12 : 1.0;
+        const planetR = clamp(
+          np.scale * (isFocusedGalaxy ? 0.36 : isMain ? 0.26 : 0.19) * sizeBoost,
+          hot || sel ? 6.5 : 4.2,
+          isFocusedGalaxy ? 23 : 15
+        );
+
+        // 1) 在聚焦星系中绘制每颗对话星球的极细公转轨道线
+        if (isFocusedGalaxy && ni < 14) {
+          c.save();
+          c.beginPath();
+          let pOrbStart = false;
+          for (let k = 0; k <= 32; k++) {
+            const oa = (k / 32) * TAU;
+            const op = project3D(
+              vp,
+              pos[0] + cos(oa) * nr,
+              pos[1] + sin(oa * 1.5 + ni * 1.1) * radius * 0.16,
+              pos[2] + sin(oa) * nr,
+              W,
+              H
+            );
+            if (!op) continue;
+            if (!pOrbStart) {
+              c.moveTo(op.x, op.y);
+              pOrbStart = true;
+            } else {
+              c.lineTo(op.x, op.y);
+            }
+          }
+          c.strokeStyle = hot ? "rgba(154, 224, 255, 0.20)" : "rgba(148, 178, 214, 0.08)";
+          c.lineWidth = 0.8;
+          c.stroke();
+          c.restore();
+        }
+
+        // 2) 绘制真实 3D 质感对话星球
+        drawPlanet3D(c, np.x, np.y, planetR, node, this.t, sel);
+        hits.unshift({ x: np.x, y: np.y, r: max(12, planetR + 4), n: node, p });
+
+        // 3) 为这颗对话星球绘制环绕公转的《流浪地球2》领航员空间站（表示上下文 + 缓存 + 消耗 + 花费）
+        const showPlanetStation = isFocusedGalaxy || hot || sel || hov || (isMain && ni < 6);
+        if (showPlanetStation) {
+          const stAng = this.t * 0.55 + ni * 1.7;
+          const stOrbit = isFocusedGalaxy ? 0.92 : 0.68;
+          const stWorld = [
+            pWorld[0] + cos(stAng) * stOrbit,
+            pWorld[1] + sin(stAng) * stOrbit * 0.35 + 0.18,
+            pWorld[2] + sin(stAng) * stOrbit * 0.85,
+          ];
+          const cacheSum = (node.tokens?.cache_read || 0) + (node.tokens?.cache_write || 0);
+          const cacheRatio = tokTotal > 0 ? clamp(cacheSum / tokTotal, 0, 1) : 0;
+          const pStation = drawStation3D(
+            c,
+            vp,
+            stWorld,
+            isFocusedGalaxy ? 0.25 : 0.19,
+            node.context?.ratio != null ? node.context : null,
+            this.t + ni * 0.7,
+            W,
+            H,
+            cacheRatio
+          );
+          if (pStation) {
+            // 绘制空间站到星球之间的极细激光通信链路
+            c.save();
+            c.strokeStyle = "rgba(130, 220, 255, 0.24)";
+            c.lineWidth = 0.75;
             c.beginPath();
-            c.arc(np.x, np.y, hot ? 4.6 : 2.6, 0, TAU);
+            c.moveTo(np.x, np.y);
+            c.lineTo(pStation.x, pStation.y);
+            c.stroke();
+            c.restore();
+            hits.unshift({ x: pStation.x, y: pStation.y, r: max(12, pStation.r * 0.85), n: node, p, station: true });
+          }
+
+          // 4) 对话星球空间站四维遥测微卡（上下文 / 缓存 / 消耗 / 花费）
+          if (isFocusedGalaxy || hot || sel || hov) {
+            const ctxTxt =
+              node.context?.ratio != null ? `CTX ${Math.round(node.context.ratio * 100)}%` : "CTX --";
+            const cacheTxt = `缓存 ${formatCompact(cacheSum)}`;
+            const tokTxt = `消耗 ${formatCompact(tokTotal)}`;
+            const costNum = node.cost?.reported ?? node.cost?.estimated;
+            const costCur = node.cost?.reported != null ? node.cost.reported_currency || "USD" : node.cost?.currency || "USD";
+            const costTxt = costNum != null ? formatCost(costNum, costCur) : "--";
+
+            const line1 = `${node.agent_label} · ${shortText(node.title || stateLabel(node.live_state), 12)}`;
+            const line2 = `${ctxTxt} · ${cacheTxt} · ${tokTxt} · ${costTxt}`;
+
+            c.save();
+            c.font = '600 10.5px "Segoe UI","Microsoft YaHei UI"';
+            const w1 = c.measureText(line1).width;
+            c.font = '10px "Cascadia Code", Consolas, monospace';
+            const w2 = c.measureText(line2).width;
+            const boxW = max(w1, w2) + 18;
+            const boxH = 34;
+            const bx = clamp(np.x - boxW / 2, 10, W - boxW - 10);
+            const by = clamp(np.y - planetR - boxH - 8, 62, H - 105);
+
+            c.fillStyle = "rgba(5, 12, 24, 0.84)";
+            c.strokeStyle =
+              sel || hov
+                ? "rgba(255, 212, 146, 0.75)"
+                : hot
+                ? "rgba(116, 240, 224, 0.55)"
+                : "rgba(154, 196, 240, 0.25)";
+            c.lineWidth = 1;
+            c.beginPath();
+            c.roundRect(bx, by, boxW, boxH, 7);
             c.fill();
-            if (hot || sel) {
-              c.strokeStyle = col;
-              c.lineWidth = node.live_state === "waiting_permission" ? 2.0 : 1.1;
-              c.beginPath();
-              c.arc(np.x, np.y, sel ? 13 : 9 + sin(this.t * 5) * 1.5, 0, TAU);
-              c.stroke();
-            }
-            if (hot || sel || this.hover === node.id) {
-              c.font = '600 11.5px "Segoe UI","Microsoft YaHei UI"';
-              c.textAlign = "center";
-              c.fillStyle = "#ffffff";
-              c.shadowColor = "#020612";
-              c.shadowBlur = 6;
-              c.fillText(`${node.agent_label} · ${stateLabel(node.live_state)}`, np.x, np.y - 14);
-              c.shadowBlur = 0;
-            }
-            hits.unshift({ x: np.x, y: np.y, r: 14, n: node, p });
+            c.stroke();
+
+            c.textAlign = "left";
+            c.fillStyle = node.color || "#cde6ff";
+            c.font = '600 10.5px "Segoe UI","Microsoft YaHei UI"';
+            c.fillText(line1, bx + 9, by + 13);
+
+            c.fillStyle = "#b8d0e8";
+            c.font = '10px "Cascadia Code", Consolas, monospace';
+            c.fillText(line2, bx + 9, by + 27);
+            c.restore();
           }
         }
       });
@@ -1280,7 +1557,12 @@ export class Galaxy {
       const hovNode = this.nodes.find((n) => n.id === this.hover);
       let line;
       if (hovNode) {
-        line = `${hovNode.agent_label} · ${hovNode.action_text}`;
+        const cSum = (hovNode.tokens?.cache_read || 0) + (hovNode.tokens?.cache_write || 0);
+        const ctxP = hovNode.context?.ratio != null ? `${Math.round(hovNode.context.ratio * 100)}%` : "未上报";
+        const cVal = hovNode.cost?.reported ?? hovNode.cost?.estimated;
+        const cCur = hovNode.cost?.reported != null ? hovNode.cost.reported_currency || "USD" : hovNode.cost?.currency || "USD";
+        const cTxt = cVal != null ? formatCost(cVal, cCur) : "未定价";
+        line = `${hovNode.agent_label} · ${hovNode.action_text}  |  上下文 ${ctxP}  ·  缓存 ${formatCompact(cSum)}  ·  消耗 ${formatCompact(hovNode.tokens?.total || 0)}  ·  花费 ${cTxt}`;
       } else if (curProj) {
         const typeName = GALAXY_TYPES[curProj.type % GALAXY_TYPES.length];
         const peakTxt = curProj.peak
