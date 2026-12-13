@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" /><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Ccircle cx=%2216%22 cy=%2216%22 r=%2211%22 fill=%22%23ffcd88%22/%3E%3Cellipse cx=%2216%22 cy=%2216%22 rx=%2215%22 ry=%225%22 stroke=%22%2395bcff%22 stroke-width=%222%22 fill=%22none%22 transform=%22rotate(-30 16 16)%22/%3E%3C/svg%3E" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="nexus-token" content="__NEXUS_TOKEN__" />
+  <title>长城深空观测站 · DIMO NEXUS</title>
+  <link rel="stylesheet" href="/styles/main.css" />
+</head>
+<body class="wide">
+  <!-- 若在 Dimo 内直接静态预览 HTML，本层将展示优雅引导；由本地独立软件启动后自动隐藏 -->
+  <div id="static-fallback" style="position:fixed;inset:0;z-index:9999;display:flex;align-items:center;justify-content:center;background:#03070d;color:#edf6fb;font-family:'Segoe UI Variable Display','Microsoft YaHei UI',sans-serif;padding:24px;text-align:center;">
+    <div style="max-width:460px;padding:24px 28px;border-radius:16px;background:rgba(9,22,36,0.92);border:1px solid rgba(164,244,237,0.32);box-shadow:0 20px 50px rgba(0,0,0,0.6);">
+      <div style="font-size:20px;font-weight:700;letter-spacing:0.2em;color:#a4f4ed;margin-bottom:8px;">深 空 · DIMO NEXUS</div>
+      <div style="font-size:13px;color:#9bb5ca;line-height:1.7;">
+        正在连接本地独立观测舱服务…<br/>
+        如果你是在 <strong>Dimo 内部文件预览</strong>中点开了此 HTML，请关闭预览，前往 Windows 文件夹双击根目录的 <strong style="color:#e8c58d;">一键启动.cmd</strong> 或 <strong style="color:#e8c58d;">安装随Dimo启动.cmd</strong>，它会作为独立桌面软件窗口弹出在 Dimo 外部。
+      </div>
+    </div>
+  </div>
+  <!-- 第 1 层：WebGL2 星系和宇宙长城 -->
+  <div id="deep-field" aria-hidden="true"></div>
+  <canvas id="dragon-gl" class="stage-canvas"></canvas>
+  <!-- 第 2 层：项目与空间站、脉冲波纹与交互命中层 -->
+  <canvas id="overlay-2d" class="stage-canvas overlay-canvas"></canvas>
+
+  <!-- 第 3 层：极简透明毛玻璃 HUD -->
+  <div id="hud-root" class="hud-root">
+    <!-- 顶部指令条 -->
+    <header class="topbar">
+      <div class="brand-cluster" id="brand-logo" title="连点三次可触发「演示」视觉演示">
+        <div class="brand-sigil">
+          <span class="sigil-core"></span>
+          <span class="sigil-ring"></span>
+        </div>
+        <div class="brand-titles">
+          <span class="brand-cn">深 空</span>
+          <span class="brand-en">DIMO NEXUS</span>
+        </div>
+        <span class="live-pill" id="live-pill">
+          <span class="live-dot"></span>
+          <span id="live-status-text">同步中</span>
+        </span>
+        <span class="mode-banner hidden" id="mode-banner"></span>
+      </div>
+
+      <div class="topbar-metrics">
+        <div class="mini-kpi">
+          <span class="kpi-label">活跃 AI</span>
+          <span class="kpi-val accent-jade" id="kpi-active">0</span>
+        </div>
+        <div class="mini-kpi">
+          <span class="kpi-label">协作链路</span>
+          <span class="kpi-val accent-blue" id="kpi-collab">0</span>
+        </div>
+        <div class="mini-kpi" id="kpi-perm-box">
+          <span class="kpi-label">待审批</span>
+          <span class="kpi-val" id="kpi-perm">0</span>
+        </div>
+        <div class="mini-kpi">
+          <span class="kpi-label">当前时间</span>
+          <span class="kpi-val mono" id="kpi-clock">--:--:--</span>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <button class="hud-btn" id="btn-awakening" title="切换「演示」视觉演示模式（模拟数据，不入账本）">✦ 演示</button>
+        <button class="hud-btn" id="btn-replay" title="进入「回放」历史回放">↺ 回放</button>
+        <button class="hud-btn" id="btn-mini" title="打开「龙瞳」迷你悬浮条">◇ 迷你</button>
+        <button class="hud-btn icon-btn" id="btn-sound" title="开启 / 关闭程序化提示音">🔇</button>
+        <button class="hud-btn icon-btn" id="btn-privacy" title="开启 / 关闭隐私脱敏模式">👁</button>
+        <button class="hud-btn icon-btn" id="btn-settings" title="画质与模型估算单价设置">⚙</button>
+      </div>
+    </header>
+
+    <!-- 待审批紧急浮标 -->
+    <div class="permission-banner hidden" id="permission-banner">
+      <span class="perm-pulse"></span>
+      <span class="perm-text" id="permission-banner-text">存在等待授权的 AI 会话</span>
+      <button class="perm-jump" id="permission-jump-btn">查看详情</button>
+    </div>
+
+    <!-- 主三栏布局（中间大面积留空给银河星盘与协作星枢） -->
+    <main class="main-grid">
+      <!-- 左栏 22%：会话星图 -->
+      <aside class="panel left-panel">
+        <div class="panel-head">
+          <span class="panel-num">01</span>
+          <span class="panel-title">会话星图</span>
+          <span class="panel-sub" id="agent-summary-sub">0 个会话</span>
+        </div>
+        <div class="agent-groups-bar" id="agent-groups-bar"></div>
+        <div class="session-list scroll-thin" id="session-list"></div>
+      </aside>
+
+      <!-- 中央舞台交互提示与视角控制 -->
+      <section class="center-stage-hud">
+        <div class="stage-caption" id="stage-caption">
+          <span class="caption-tag" id="dragon-state-tag">银河巡航 · 监听中</span>
+          <span id="atlas-count"></span>
+        </div>
+        <span id="credit"></span><span id="atlas-info"></span>
+        <div class="stage-controls">
+          <button class="chip-btn" id="return" hidden>返回总览</button>
+          <button class="chip-btn" id="more" hidden>换区</button>
+          <button class="chip-btn" id="tour">巡游</button><button class="chip-btn" id="photo">纯3D星系</button><button class="chip-btn" id="wall-view">长城远景</button><button class="chip-btn" id="hide-ui" title="按 H、Esc 或双击恢复">隐藏界面 H</button><button class="chip-btn" id="wide">数据面板</button><button class="chip-btn" id="spin">暂停运镜</button>
+          <button class="chip-btn" id="btn-reset-cam">回到全局</button>
+          <button class="chip-btn" id="btn-focus-active">聚焦活跃</button>
+        </div>
+      </section>
+
+      <!-- 右栏 26%：Token 账本（Token 消耗与能量仪） -->
+      <aside class="panel right-panel">
+        <div class="panel-head">
+          <span class="panel-num">02</span>
+          <span class="panel-title">Token 账本</span>
+          <div class="range-tabs" id="usage-range-tabs">
+            <button class="tab-btn active" data-range="today">今日</button>
+            <button class="tab-btn" data-range="last_hour">1H</button>
+            <button class="tab-btn" data-range="last_7d">7D</button>
+            <button class="tab-btn" data-range="all_snapshots">全量</button>
+          </div>
+        </div>
+
+        <div class="hero-token-box">
+          <div class="hero-label-row">
+            <span id="hero-range-label">今日已记录 Token</span>
+            <span class="cost-badge" id="hero-cost-badge">估算 --</span>
+          </div>
+          <div class="hero-number mono" id="hero-token-total">0</div>
+          <div class="hero-sub-row mono">
+            <span>近 60s <strong id="hero-60s-delta">+0</strong></span>
+            <span>协议速率 <strong id="hero-burn-rate">0 T/s</strong></span>
+          </div>
+        </div>
+
+        <!-- 四层同心能量环 + 拆分明细 -->
+        <div class="energy-ring-block">
+          <canvas id="energy-ring-canvas" width="156" height="156"></canvas>
+          <div class="energy-breakdown">
+            <div class="eb-item">
+              <span class="eb-dot dot-ctx"></span>
+              <span class="eb-name">上下文水位</span>
+              <span class="eb-val mono" id="eb-ctx">--</span>
+            </div>
+            <div class="eb-item">
+              <span class="eb-dot dot-in"></span>
+              <span class="eb-name">输入 Input</span>
+              <span class="eb-val mono" id="eb-input">0</span>
+            </div>
+            <div class="eb-item">
+              <span class="eb-dot dot-out"></span>
+              <span class="eb-name">输出 Output</span>
+              <span class="eb-val mono" id="eb-output">0</span>
+            </div>
+            <div class="eb-item">
+              <span class="eb-dot dot-cache"></span>
+              <span class="eb-name">缓存 Cache</span>
+              <span class="eb-val mono" id="eb-cache">0</span>
+            </div>
+            <div class="eb-ctx-owner" id="eb-ctx-owner">等待上下文数据</div>
+          </div>
+        </div>
+
+        <!-- 模型排行榜 & 独立供应商侧口径切换 -->
+        <div class="sub-head">
+          <div class="mini-tabs" id="right-list-tabs">
+            <button class="mini-tab active" data-tab="models">模型用量</button>
+            <button class="mini-tab" data-tab="vendors">供应商账本</button>
+          </div>
+          <span class="sub-note" id="right-list-note">按 Dimo 快照口径</span>
+        </div>
+        <div class="model-rank-list scroll-thin" id="model-rank-list"></div>
+      </aside>
+    </main>
+
+    <!-- 底部双联舱：左侧协作事件流 + 右侧燃速波形 / 回放 -->
+    <footer class="bottom-deck">
+      <section class="panel bottom-left">
+        <div class="panel-head compact">
+          <span class="panel-num">03</span>
+          <span class="panel-title">协作事件流</span>
+          <span class="panel-sub" id="event-count-sub">实时捕获</span>
+        </div>
+        <div class="event-stream scroll-thin" id="event-stream"></div>
+      </section>
+
+      <section class="panel bottom-right">
+        <div class="panel-head compact">
+          <span class="panel-num">04</span>
+          <span class="panel-title" id="chart-panel-title">Token 消耗趋势</span>
+          <div class="range-tabs" id="chart-mode-tabs">
+            <button class="tab-btn active" data-mode="burn">60s 燃速</button>
+            <button class="tab-btn" data-mode="daily">7 日趋势</button>
+          </div>
+        </div>
+        <div class="chart-wrap">
+          <canvas id="burn-chart-canvas"></canvas>
+        </div>
+        <!-- 回放控制条（进入回放模式时展开） -->
+        <div class="replay-bar hidden" id="replay-bar">
+          <button class="hud-btn small" id="replay-play-btn">▶ 播放</button>
+          <input type="range" id="replay-slider" min="0" max="0" value="0" />
+          <span class="mono replay-ts" id="replay-time-label">--:--:--</span>
+          <button class="hud-btn small accent" id="replay-exit-btn">返回实时</button>
+        </div>
+      </section>
+    </footer>
+  </div>
+
+  <!-- 行星详情抽屉 -->
+  <aside class="detail-drawer hidden" id="detail-drawer">
+    <div class="drawer-head">
+      <div>
+        <div class="drawer-agent" id="drawer-agent">CODEX</div>
+        <div class="drawer-model mono" id="drawer-model">gpt-6.3-astra</div>
+      </div>
+      <button class="hud-btn icon-btn" id="drawer-close">✕</button>
+    </div>
+    <div class="drawer-body scroll-thin" id="drawer-body"></div>
+    <div class="drawer-foot">
+      <a class="hud-btn accent full-btn" id="drawer-open-dimo" href="#">在 Dimo 中打开此会话 ↗</a>
+    </div>
+  </aside>
+
+  <!-- 设置与模型价格弹窗 -->
+  <div class="modal-backdrop hidden" id="settings-modal">
+    <div class="modal-card">
+      <div class="modal-head">
+        <span>⚙ 观测舱设置与单价估算规则</span>
+        <button class="hud-btn icon-btn" id="settings-close">✕</button>
+      </div>
+      <div class="modal-body scroll-thin">
+        <p class="setting-desc">深场背景来自 NASA、ESA、S. Beckwith (STScI) 与 HUDF 团队的哈勃超深场 heic0406a。项目星系和宇宙长城是结构示意，位置与尺度不对应巡天坐标。空间站显示项目内已上报会话的最高上下文占用率。按 H 隐藏或恢复界面。影像模式用实测颜色构建三维点云，纵深、镜头和星体运动为示意。下方可查看各影像原始出处。</p><div id="sources" class="setting-desc"></div>
+        <div class="setting-row">
+          <div>
+            <div class="setting-label">银河星盘画质分档</div>
+            <div class="setting-desc">调节旋臂与星尘粒子数量，适配核显或独显流畅度</div>
+          </div>
+          <select id="set-quality" class="hud-select">
+            <option value="ultra">极致（每星系 2.6 万星粒）</option>
+            <option value="standard">标准（每星系 1.35 万星粒）</option>
+            <option value="eco">节能（每星系 5100 星粒）</option>
+          </select>
+        </div>
+
+        <div class="setting-row">
+          <div>
+            <div class="setting-label">程序化声学反馈</div>
+            <div class="setting-desc">新委派、待审批与任务完成时播放极轻玉石微音效</div>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="set-sound" />
+            <span class="slider"></span>
+          </label>
+        </div>
+
+        <div class="setting-row">
+          <div>
+            <div class="setting-label">隐私脱敏模式</div>
+            <div class="setting-desc">隐藏会话标题、项目名称与工具明细，仅保留状态与 Token</div>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="set-privacy" />
+            <span class="slider"></span>
+          </label>
+        </div>
+
+        <div class="pricing-section">
+          <div class="setting-label">自定义模型估算单价（USD / 1M Tokens）</div>
+          <div class="setting-desc">仅用于本地估算展示，不影响 Dimo 官方上报费用。</div>
+          <div id="pricing-editor" class="pricing-editor"></div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <span class="modal-hint" id="settings-hint">只读访问 Dimo 数据库 · 账本独立存放在 LocalAppData</span>
+        <button class="hud-btn accent" id="settings-save">保存生效</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="/js/app.js"></script>
+</body>
+</html>

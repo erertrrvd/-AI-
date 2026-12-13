@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" /><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Ccircle cx=%2216%22 cy=%2216%22 r=%2211%22 fill=%22%23ffcd88%22/%3E%3Cellipse cx=%2216%22 cy=%2216%22 rx=%2215%22 ry=%225%22 stroke=%22%2395bcff%22 stroke-width=%222%22 fill=%22none%22 transform=%22rotate(-30 16 16)%22/%3E%3C/svg%3E" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="nexus-token" content="__NEXUS_TOKEN__" />
+  <title>龙瞳 · DIMO NEXUS 迷你监视条</title>
+  <link rel="stylesheet" href="/styles/mini.css" />
+</head>
+<body>
+  <div id="static-fallback" style="position:fixed;inset:0;z-index:9999;display:flex;align-items:center;justify-content:center;background:#040b14;color:#edf6fb;font-family:'Segoe UI Variable Display','Microsoft YaHei UI',sans-serif;padding:12px;text-align:center;">
+    <div style="font-size:12px;color:#9bb5ca;line-height:1.6;">
+      <strong style="color:#a4f4ed;">龙瞳 · 独立悬浮窗</strong>：请双击文件夹中的 <strong style="color:#e8c58d;">一键启动.cmd</strong> 或 <strong style="color:#e8c58d;">安装随Dimo启动.cmd</strong> 以独立窗口运行（不要在 Dimo 内预览 HTML）。
+    </div>
+  </div>
+  <canvas id="mini-vein" class="mini-vein"></canvas>
+  <div class="mini-shell">
+    <div class="mini-top">
+      <div class="mini-brand">
+        <span class="mini-orb" id="mini-orb"></span>
+        <span class="mini-title">龙脉</span>
+      </div>
+      <div class="mini-stats mono">
+        <span><strong id="m-active">0</strong> AI</span>
+        <span><strong id="m-collab">0</strong> 协作</span>
+        <span id="m-rate">0 T/s</span>
+        <span class="m-today" id="m-today">今日 0</span>
+      </div>
+      <button class="mini-expand" id="m-expand" title="展开完整「龙脉」指挥舱">⤢</button>
+    </div>
+    <div class="mini-agents" id="m-agents">
+      <span class="mini-idle">正在同步 Dimo 实时状态…</span>
+    </div>
+  </div>
+  <script type="module" src="/js/mini.js"></script>
+</body>
+</html>

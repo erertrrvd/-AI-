@@ -1,0 +1,129 @@
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+html, body {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #040b14;
+  color: #edf6fb;
+  font-family: "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif;
+  user-select: none;
+}
+
+.mono {
+  font-family: "Cascadia Code", Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.mini-vein {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.mini-shell {
+  position: relative;
+  z-index: 2;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 10px 14px;
+  border: 1px solid rgba(164, 244, 237, 0.25);
+  background: linear-gradient(135deg, rgba(6, 17, 29, 0.88), rgba(4, 10, 18, 0.92));
+}
+
+.mini-top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.mini-brand {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.mini-orb {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #a4f4ed;
+  box-shadow: 0 0 12px #a4f4ed;
+}
+
+.mini-title {
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  color: #a4f4ed;
+}
+
+.mini-stats {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 11.5px;
+  color: #9cb6cb;
+}
+
+.mini-stats strong {
+  color: #edf6fb;
+}
+
+.m-today {
+  color: #e8c58d;
+}
+
+.mini-expand {
+  margin-left: auto;
+  background: rgba(164, 244, 237, 0.12);
+  border: 1px solid rgba(164, 244, 237, 0.35);
+  color: #a4f4ed;
+  border-radius: 6px;
+  width: 24px;
+  height: 22px;
+  cursor: pointer;
+}
+
+.mini-agents {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  padding-top: 4px;
+}
+
+.m-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  background: rgba(14, 32, 49, 0.78);
+  border: 1px solid rgba(164, 244, 237, 0.18);
+  color: #e6f4fb;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.m-chip.perm {
+  border-color: rgba(255, 193, 94, 0.85);
+  color: #ffc15e;
+  background: rgba(58, 38, 8, 0.72);
+}
+
+.m-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+
+.mini-idle {
+  font-size: 11px;
+  color: #7c97ad;
+}
