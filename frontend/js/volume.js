@@ -568,7 +568,7 @@ function buildStationMesh() {
 
 // ==================== WebGL2 线性 HDR 着色器管线 ====================
 
-const FULLSCREEN_VERT = `#version 300 es
+export const FULLSCREEN_VERT = `#version 300 es
 precision highp float;
 out vec2 vUv;
 void main() {
@@ -578,7 +578,7 @@ void main() {
 }
 `;
 
-// 通道 1：真实物理动态深空穹顶（无接缝球面银河尘埃裂谷 + 普朗克黑体多色恒星 + 脉冲星双极相对论喷流 + 远景彗星双尾 + 太阳光学）
+// 通道 1：真实物理动态深空穹顶（无接缝球面银河尘埃裂谷 + 普朗克黑体多色恒星 + 远景彗星双尾 + 太阳光学）
 const SKY_FRAG = `#version 300 es
 precision highp float;
 in vec2 vUv;
@@ -701,28 +701,9 @@ vec3 starField(vec3 dir, float scale, float threshold, float sharpness, float t)
   return tint * star * tw * pow(smoothstep(threshold, 1.0, h), 1.75);
 }
 
-// 动态真实天体现象：遥远脉冲星双极相对论喷流 + 深空彗星双尾（离子蓝尾严格背离太阳！）
+// 动态真实天体现象：遥远深空彗星双尾（离子蓝尾严格背离太阳！）
 vec3 dynamicCosmicPhenomena(vec3 dir, vec3 sunDir, float t, float energy) {
   vec3 outCol = vec3(0.0);
-
-  // 1) 遥远活跃脉冲星（旋转双极同步辐射喷流，随 Dimo 实时算力微弱脉动）
-  vec3 pulsarDir = normalize(vec3(-0.62, 0.44, -0.65));
-  vec3 dP = dir - pulsarDir * dot(dir, pulsarDir);
-  float distP = length(dP);
-  if (dot(dir, pulsarDir) > 0.92 && distP < 0.16) {
-    float pCore = exp(-distP * distP * 9500.0) * (1.8 + energy * 1.2);
-    // 脉冲星旋转磁轴喷流
-    float rot = t * 0.65;
-    vec3 uAxis = normalize(cross(pulsarDir, vec3(0.0, 1.0, 0.0)));
-    vec3 vAxis = cross(pulsarDir, uAxis);
-    vec2 loc = vec2(dot(dP, uAxis), dot(dP, vAxis));
-    vec2 jetAxis = vec2(cos(rot), sin(rot));
-    float along = dot(loc, jetAxis);
-    float perp = abs(dot(loc, vec2(-jetAxis.y, jetAxis.x)));
-    float jet = exp(-perp * 420.0) * exp(-abs(along) * 18.0) * smoothstep(0.002, 0.014, abs(along));
-    float pulse = 0.65 + 0.35 * sin(t * 9.5);
-    outCol += vec3(0.75, 0.90, 1.0) * (pCore + jet * 1.65 * pulse);
-  }
 
   // 2) 深空大彗星（明亮彗发 + 严格背离太阳的湛蓝离子尾 + 微弯暖金尘埃尾）
   vec3 cometDir = normalize(vec3(0.58, 0.28, -0.76));
@@ -1019,10 +1000,11 @@ uniform vec3 uColorLit;
 uniform vec3 uColorMid;
 uniform vec3 uAtmoCol;
 uniform vec3 uRingCol;
-uniform float uHasRing;
-uniform float uEnginePower;
+uniform vec3 uPole;
+uniform float uRingDensity;
+uniform float uPixel;
 uniform float uAuroraPower;
-uniform float uIsMoon;
+uniform float uTerrain;
 uniform vec3 uEclipsePos;
 uniform float uEclipseRadius;
 uniform float uSeed;
@@ -1067,261 +1049,217 @@ vec2 intersectSphere(vec3 ro, vec3 rd, float rad) {
   return vec2(-b - h, -b + h);
 }
 
-// 《流浪地球2》重聚变行星发动机蓝白离子光柱（克制且真实的高能辐射，由 HDR Bloom 扩散光晕）
-vec3 evalEnginePlumes(vec3 ro, vec3 rd, float maxT, float spinAng, float power, float time) {
-  if (power <= 0.05) return vec3(0.0);
-  float cs = cos(spinAng), sn = sin(spinAng);
-
-  vec3 dirs[5];
-  dirs[0] = normalize(vec3(0.86, 0.34, 0.38));
-  dirs[1] = normalize(vec3(-0.42, 0.48, 0.77));
-  dirs[2] = normalize(vec3(0.24, 0.56, -0.79));
-  dirs[3] = normalize(vec3(-0.88, 0.18, -0.44));
-  dirs[4] = normalize(vec3(0.15, -0.32, 0.93));
-
-  vec3 accum = vec3(0.0);
-  float beamLen = 0.38 + power * 0.22;
-
-  for (int i = 0; i < 5; i++) {
-    vec3 d0 = dirs[i];
-    vec3 eDir = vec3(d0.x * cs - d0.z * sn, d0.y, d0.x * sn + d0.z * cs);
-    vec3 pStart = eDir * 0.992;
-
-    vec3 w0 = ro - pStart;
-    float a = dot(rd, rd);
-    float b = dot(rd, eDir);
-    float c = dot(eDir, eDir);
-    float d = dot(rd, w0);
-    float e = dot(eDir, w0);
-    float denom = max(0.0001, a * c - b * b);
-
-    float tRay = clamp((b * e - c * d) / denom, 0.0, maxT);
-    float sBeam = (a * e - b * d) / denom;
-    if (sBeam < -0.015 || sBeam > beamLen) continue;
-
-    vec3 closestOnRay = ro + rd * tRay;
-    if (length(closestOnRay) < 0.996) continue;
-
-    vec3 closestOnBeam = pStart + eDir * max(0.0, sBeam);
-    float dist = length(closestOnRay - closestOnBeam);
-
-    float hNorm = clamp(sBeam / beamLen, 0.0, 1.0);
-    float width = 0.011 + hNorm * 0.026;
-    float mach = 0.80 + 0.20 * sin(hNorm * 36.0 - time * 12.0 + float(i) * 1.7);
-    float fade = (1.0 - smoothstep(0.12, 1.0, hNorm)) * smoothstep(-0.015, 0.025, sBeam);
-
-    float core = exp(-pow(dist / (width * 0.40), 2.0)) * fade * mach;
-    float sheath = exp(-pow(dist / (width * 1.55), 2.0)) * fade * 0.45;
-    float baseFlash = exp(-length(closestOnRay - pStart) * 14.0) * 0.72;
-
-    accum += vec3(0.92, 0.98, 1.0) * core * 3.4 * power;
-    accum += vec3(0.14, 0.62, 1.0) * (sheath + baseFlash) * 1.65 * power;
-  }
-  return accum;
+// 月球、岩质行星共享的环形山。每个网格有独立的坑心、半径和隆起边缘。
+float craters(vec3 p) {
+  vec3 cell = floor(p);
+  vec3 f = fract(p)-.5;
+  float seed = hash31(cell);
+  vec3 jitter = vec3(seed,hash31(cell+9.),hash31(cell-3.))-.5;
+  float r = length(f-jitter*.21)/(.12+.245*seed);
+  float rim = (r-1.)*6.;
+  return .34*exp(-rim*rim)-.54*(1.-smoothstep(.22,1.,r));
 }
 
-vec4 evalRing(vec3 ro, vec3 rd, vec3 sunDir, mat3 ringRot, vec3 ringCol) {
-  vec3 rRo = ringRot * ro;
-  vec3 rRd = ringRot * rd;
-  if (abs(rRd.y) < 0.0002) return vec4(0.0);
-  float t = -rRo.y / rRd.y;
-  if (t <= 0.0) return vec4(0.0);
+// 光学厚度在主缝、窄缝和外缘连续衰减，细纹随像素覆盖范围过滤。
+float belt(float r, float footprint) {
+  float inner = smoothstep(1.32,1.65,r);
+  float outer = 1.-smoothstep(2.45,2.53,r);
+  float gap = 1.966+.044*sin(uSeed);
+  float fine = 1.-smoothstep(.003,.024,footprint);
+  float density = inner*outer*(.83+.17*sin(r*37.+uSeed));
+  density *= .022+.978*smoothstep(.041,.053,abs(r-gap));
+  float nick = (r-2.335)*128.;
+  density *= 1.-.76*exp(-nick*nick)*fine;
+  density *= 1.+fine*(.096*sin(208.*r+uSeed)+.08*sin(r*436.)+.065*sin(r*719.));
+  density *= mix(1.,.64,smoothstep(gap+.04,gap+.12,r));
+  return density*uRingDensity;
+}
 
-  vec3 hitL = rRo + rRd * t;
-  float rad = length(hitL.xz);
-  if (rad < 1.32 || rad > 2.42) return vec4(0.0);
+float lightAt(vec3 p,vec3 sun) {
+  float dist = length(p+sun*max(0.,-dot(p,sun)));
+  return .035+.965*smoothstep(.975,1.045,dist);
+}
 
-  float cRing = smoothstep(1.32, 1.38, rad) * (1.0 - smoothstep(1.53, 1.57, rad)) * 0.28;
-  float bRing = smoothstep(1.55, 1.60, rad) * (1.0 - smoothstep(1.93, 1.97, rad)) * 0.84;
-  float aRing = smoothstep(2.03, 2.07, rad) * (1.0 - smoothstep(2.36, 2.42, rad)) * 0.60;
-  float encke = 1.0 - exp(-pow((rad - 2.29) * 55.0, 2.0)) * 0.85;
-  float micro = 0.74 + 0.26 * sin(rad * 120.0) * cos(rad * 43.0);
-  float dens = (cRing + bRing + aRing) * encke * micro;
-  if (dens <= 0.01) return vec4(0.0);
-
-  vec3 hitWorld = ro + rd * t;
-  vec2 sh = intersectSphere(hitWorld, sunDir, 1.0);
-  float shadow = 1.0;
-  if (sh.x > 0.0) {
-    vec3 missP = hitWorld + sunDir * max(0.0, -dot(hitWorld, sunDir));
-    shadow = smoothstep(0.96, 1.04, length(missP)) * 0.96 + 0.04;
+// 近景沿视线积分冰尘厚度，远景使用同一层的解析交点。以行星表面截短背面光程。
+vec4 ringLayer(vec3 ro,vec3 rd,vec3 sun,float surfaceT,out float depth) {
+  float y = dot(ro,uPole), slope = dot(rd,uPole);
+  float nearby = 1.-smoothstep(2.62,3.25,length(ro));
+  float grazing = 1.-smoothstep(.056,.26,abs(y));
+  float vol = nearby*grazing;
+  float t = -y/(abs(slope)<.000001 ? .000001 : slope);
+  float opacity = 0., shade = 0.;
+  depth = -1.;
+  if (t>.006 && t<surfaceT) {
+    vec3 p = ro+rd*t;
+    float r = length(p);
+    if (r>1.32 && r<2.53) {
+      float tau = belt(r,t*uPixel/max(.016,abs(slope)));
+      opacity = 1.-exp(-tau*1.4/max(.22,abs(slope)));
+      shade = lightAt(p,sun)*(.61+.052*sin(12.*r)+.051*sin(26.*r+uSeed));
+      depth = t;
+    }
   }
-
-  vec3 col = ringCol * (0.90 + 0.22 * sin(rad * 19.0)) * shadow * 1.15;
-  return vec4(col * dens, clamp(dens, 0.0, 0.92));
+  vec3 ice = uRingCol * shade * opacity;
+  if (vol>.001) {
+    vec2 outer = intersectSphere(ro,rd,2.54);
+    float stop = min(surfaceT,outer.y);
+    float start = max(.004,outer.x);
+    if (stop>start) {
+      // 视线离开垂直尘层后不再采样，避免陡角看向环面时出现色阶。
+      if (abs(slope)>.0001) {
+        stop = min(stop,t+.135/abs(slope));
+        start = max(start,t-.135/abs(slope));
+      }
+      float stepLen = max(0.,stop-start)/10.;
+      float sum = 0., lit = 0., mean = 0.;
+      for (int i=0;i<10;i++) {
+        float s = start + (float(i)+.5)*stepLen;
+        vec3 p = ro+rd*s;
+        float height = dot(p,uPole);
+        float r = length(p);
+        float density = smoothstep(1.32,1.65,r)*(1.-smoothstep(2.45,2.53,r));
+        density *= smoothstep(.041,.053,abs(r-(1.966+.044*sin(uSeed))));
+        float dust = exp(-height*height*780.)*density*uRingDensity*stepLen;
+        sum += dust;
+        lit += dust*lightAt(p,sun);
+        mean += s*dust;
+      }
+      float alpha = 1.-exp(-sum*1.08);
+      vec3 fine = alpha*uRingCol*(.079+.18*lit/max(.001,sum));
+      ice = mix(ice,fine,vol);
+      opacity = mix(opacity,alpha,vol);
+      if (sum>.001 && depth<0.) depth = mean/sum;
+    }
+  }
+  return vec4(ice,opacity);
 }
 
 void main() {
-  vec2 ndc = vUv * 2.0 - 1.0;
-  vec3 rd = normalize(uCamFwd + uCamRight * (ndc.x * uAspect * uTanHalfFov) + uCamUp * (ndc.y * uTanHalfFov));
-
-  vec3 ro = (uCamEye - uPlanetPos) / max(0.001, uPlanetRadius);
-  vec3 sunDir = normalize(uSunDir);
-
-  float tiltX = 0.24;
-  float tiltZ = -0.20;
-  float cx = cos(tiltX), sx = sin(tiltX);
-  float cz = cos(tiltZ), sz = sin(tiltZ);
-  mat3 ringRot = mat3(
-    cz, -sz, 0.0,
-    sz * cx, cz * cx, -sx,
-    sz * sx, cz * sx, cx
-  );
-
-  vec2 hitAtmo = intersectSphere(ro, rd, 1.13);
-  vec2 hitPlanet = intersectSphere(ro, rd, 1.0);
-
-  float ringT = -1.0;
-  vec4 ringSample = vec4(0.0);
-  if (uHasRing > 0.5) {
-    vec3 rRo = ringRot * ro;
-    vec3 rRd = ringRot * rd;
-    if (abs(rRd.y) >= 0.0002) {
-      float rt = -rRo.y / rRd.y;
-      if (rt > 0.0) {
-        ringT = rt;
-        ringSample = evalRing(ro, rd, sunDir, ringRot, uRingCol);
+  vec2 ndc = vUv*2.-1.;
+  vec3 rd = normalize(uCamFwd + uCamRight*(ndc.x*uAspect*uTanHalfFov)+uCamUp*(ndc.y*uTanHalfFov));
+  vec3 ro = (uCamEye-uPlanetPos)/uPlanetRadius;
+  vec3 sun = normalize(uSunDir);
+  vec2 sphere = intersectSphere(ro,rd,1.);
+  float limb = length(cross(ro,rd));
+  float surfaceT = sphere.x>0. ? sphere.x : 1e6;
+  if ((limb>2.54 || dot(ro,rd)>0.) && length(ro)>2.54) discard;
+  float ringT;
+  vec4 ring = ringLayer(ro,rd,sun,surfaceT,ringT);
+  float hit = surfaceT;
+  vec3 col = vec3(0);
+  float alpha = 0.;
+  float atmosphere = uTerrain==2. || uTerrain==6. ? .12 : uTerrain==4. ? .48 : 1.;
+  vec3 tangent = normalize(ro-rd*dot(ro,rd)+vec3(.000001));
+  float day = smoothstep(-.14,.72,dot(tangent,sun));
+  float eclipse = 1.;
+  if (uEclipseRadius>0.) {
+    vec3 rel = uPlanetPos-uEclipsePos;
+    float miss = length(rel+sun*max(0.,-dot(rel,sun)))/uEclipseRadius;
+    eclipse = .06+.94*smoothstep(.85,1.15,miss);
+  }
+  if (sphere.x>0.) {
+    vec3 n = normalize(ro+rd*sphere.x);
+    float angle = uTime*.024+uSeed;
+    vec3 local = vec3(dot(n,vec3(uPole.y,-uPole.x,0.)),dot(n,uPole),n.z);
+    local.xz = mat2(cos(angle),sin(angle),-sin(angle),cos(angle))*local.xz;
+    vec3 q = local+vec3(uSeed*.18,-uSeed*.04,uSeed*.32);
+    float large = fbm(q*3.12), detail = fbm(q*14.2+large);
+    float rough = vnoise(q*163.);
+    float light = dot(n,sun);
+    float v = clamp(dot(n,-rd),0.,1.);
+    float altitude = 0., specular = 0.;
+    vec3 albedo, emission = vec3(0);
+    if (uTerrain<.5) {
+      // 海陆分界、浅海、冰帽和随风漂移的云影。
+      float coast = large+.22*(detail-.5);
+      float land = smoothstep(.48,.52,coast);
+      albedo = mix(uColorMid*(.20+.54*smoothstep(.41,.49,coast)),uColorLit*(.21+.64*detail),land);
+      albedo = mix(albedo,vec3(.89,.94,1.),smoothstep(.79,.96,abs(local.y)+.1*detail));
+      float vapour = fbm(q*vec3(6.,9.,6.)+detail*1.2+vec3(.013*uTime,0.,0.));
+      float cloud = smoothstep(.44,.72,vapour+.11*(rough-.5));
+      albedo = mix(albedo,vec3(.93,.96,1.),cloud);
+      specular = pow(max(0.,dot(n,normalize(sun-rd))),72.)*(1.-cloud)*(1.-land);
+      float city = vnoise(q*120.)*vnoise(q*51.);
+      emission = vec3(.55,.26,.07)*smoothstep(.69,.84,city)*land*(1.-cloud)*(1.-smoothstep(-.23,.01,light));
+      altitude = .0011*(detail+cloud);
+    } else if (uTerrain==1. || uTerrain==5. || uTerrain==7.) {
+      // 纬向急流和椭圆风暴共用自转轴，避免云带粘在屏幕上。
+      vec2 vortex = vec2(local.x+.23,(local.y-.21)*2.4);
+      float storm = exp(-dot(vortex,vortex)*19.)*smoothstep(.3,.64,local.z);
+      float lat = local.y+.075*(detail-.5)+.032*(large-.5)+storm*.13*sin(length(vortex)*37.);
+      float bands = .5+.16*sin(lat*34.+uSeed)+.115*sin(lat*85.)+.06*sin(lat*155.+large*6.);
+      float power = uTerrain==7. ? .33 : uTerrain==5. ? .7 : 1.;
+      float tone = power*(bands+.26*(detail-.5))+.11*large;
+      albedo = mix(uColorMid*.6,uColorLit,clamp(tone,0.,1.));
+      albedo = mix(albedo,uColorMid*1.26,storm*.87);
+      albedo *= .92+.13*rough;
+    } else if (uTerrain==3.) {
+      // 冰原的断裂带和浅层散射。
+      float fault = abs(fbm(q*5.+detail*.39)-.52);
+      float ice = smoothstep(.004,.046,fault);
+      albedo = mix(uColorMid*.62,uColorLit,ice)*(.34+.63*detail+.19*large);
+      altitude = .003*(ice*.62+detail*.75+.08*rough);
+      specular = .38*pow(max(0.,dot(n,normalize(sun-rd))),32.);
+    } else {
+      float lava = abs(fbm(q*4.3+detail*.52)-.5);
+      float crater = craters(q*4.5)+.42*craters(q*13.1)+.18*craters(q*30.);
+      float erosion = fbm(q*36.+detail);
+      float height = .45*large+.39*detail+.16*erosion;
+      if (uTerrain==4.) {
+        float ridges = abs(2.*large-1.);
+        height += .14*cos(ridges*27.+detail*4.)+.1*crater;
+      } else {
+        height += crater*.32;
       }
-    }
-  }
-
-  vec2 hitOuter = intersectSphere(ro, rd, 1.72);
-  if (hitAtmo.y < 0.0 && ringSample.a <= 0.005 && hitOuter.y < 0.0) discard;
-
-  float spinAng = uTime * 0.032 + uSeed;
-  vec3 col = vec3(0.0);
-  float alpha = 0.0;
-  float depthWorldT = -1.0;
-
-  bool ringBehind = (ringT > 0.0 && ringSample.a > 0.005) && (hitPlanet.x < 0.0 || ringT > hitPlanet.x);
-  if (ringBehind) {
-    col = ringSample.rgb;
-    alpha = ringSample.a;
-    if (ringSample.a > 0.35) depthWorldT = ringT * uPlanetRadius;
-  }
-
-  float maxPlumeT = hitPlanet.x > 0.0 ? hitPlanet.x : (hitOuter.y > 0.0 ? hitOuter.y : 20.0);
-  if (hitPlanet.x > 0.0) {
-    depthWorldT = hitPlanet.x * uPlanetRadius;
-    vec3 p = ro + rd * hitPlanet.x;
-    vec3 N = normalize(p);
-    float cs = cos(-spinAng), sn = sin(-spinAng);
-    vec3 loc = vec3(N.x * cs - N.z * sn, N.y, N.x * sn + N.z * cs);
-
-    float cont = fbm(loc * 3.2 + vec3(uSeed * 0.37));
-    float detail = fbm(loc * 10.5 + vec3(cont * 1.25));
-    float isLand = smoothstep(0.49, 0.56, cont + (detail - 0.5) * 0.22);
-
-    vec3 cloudPos = vec3(loc.x * 4.4 + uTime * 0.015, loc.y * 6.8, loc.z * 4.4 - uTime * 0.012);
-    float clouds = uIsMoon > 0.5 ? smoothstep(0.55, 0.85, fbm(cloudPos * 0.8)) * 0.35 : smoothstep(0.47, 0.78, fbm(cloudPos + vec3(detail * 0.85)));
-    // 云层向下方地表/海面投射微弱真实浮雕阴影
-    float cloudShad = uIsMoon > 0.5 ? 1.0 : (1.0 - smoothstep(0.48, 0.78, fbm(cloudPos + vec3(0.06, 0.02, -0.05) + vec3(detail * 0.85))) * 0.38);
-
-    vec3 oceanCol = uColorMid * 0.32;
-    vec3 landCol = mix(uColorMid * 0.78, uColorLit * 0.94, clamp(detail * 1.35, 0.0, 1.0));
-    vec3 iceCap = vec3(0.92, 0.95, 0.99) * smoothstep(0.74, 0.92, abs(loc.y)) * (1.0 - uIsMoon);
-    vec3 surfCol = uIsMoon > 0.5 ? mix(uColorMid * 0.62, uColorLit * 0.92, clamp(cont * 1.15 + detail * 0.45, 0.0, 1.0)) : mix(oceanCol, landCol, isLand);
-    surfCol = mix(surfCol, vec3(0.94, 0.97, 1.0), clamp(iceCap.r, 0.0, 0.85));
-
-    float NdotL = dot(N, sunDir);
-    float diff = smoothstep(-0.07, 0.14, NdotL) * max(0.0, NdotL * 0.96 + 0.04);
-    float cloudDiff = smoothstep(-0.05, 0.20, NdotL) * max(0.0, NdotL);
-
-    vec3 H = normalize(sunDir - rd);
-    float spec = pow(max(dot(N, H), 0.0), 64.0) * (1.0 - isLand) * (1.0 - clouds) * max(0.0, NdotL) * (1.0 - uIsMoon);
-
-    float nightMask = smoothstep(0.04, -0.20, NdotL);
-    float cityNoise = pow(vnoise(loc * 115.0) * vnoise(loc * 46.0 + 4.1), 2.6);
-    float cities = smoothstep(0.28, 0.56, cityNoise) * isLand * (1.0 - clouds * 0.72) * nightMask * (1.0 - uIsMoon);
-
-    // 真实月食物理检测：当子卫星公转进入主行星阴影锥时，阳光熄灭并泛起大气折射铜红血月光！
-    vec3 eclipseTint = vec3(1.0);
-    if (uEclipseRadius > 0.001) {
-      vec3 worldP = uPlanetPos + p * uPlanetRadius;
-      vec3 relE = worldP - uEclipsePos;
-      float projE = dot(relE, sunDir);
-      if (projE < 0.0) {
-        float distE = length(relE - sunDir * projE);
-        float umbra = smoothstep(uEclipseRadius * 0.92, uEclipseRadius * 1.08, distE);
-        eclipseTint = mix(vec3(0.22, 0.06, 0.03), vec3(1.0), umbra);
+      albedo = mix(uColorMid*.42,uColorLit*.94,smoothstep(.26,.8,height))*(.73+.38*rough);
+      altitude = .024*(height+.06*rough);
+      if (uTerrain==6.) {
+        emission = vec3(.39,.06,.009)*(1.-smoothstep(.002,.012,lava))*smoothstep(.43,.68,detail);
       }
     }
 
-    float ringShadow = 1.0;
-    if (uHasRing > 0.5) {
-      vec3 rP = ringRot * p;
-      vec3 rS = ringRot * sunDir;
-      if (abs(rS.y) > 0.001) {
-        float st = -rP.y / rS.y;
-        if (st > 0.0) {
-          float sRad = length((rP + rS * st).xz);
-          if (sRad > 1.55 && sRad < 2.38 && abs(sRad - 2.00) > 0.03) ringShadow = 0.45;
-        }
-      }
+    // 屏幕空间高度导数为岩壁、坑缘和冰裂提供局部法线。
+    vec3 dx = dFdx(n), dy = dFdy(n);
+    vec3 relief = cross(dx+n*dFdx(altitude),dy+n*dFdy(altitude));
+    vec3 normal = normalize(mix(n,normalize(relief+1e-12*n),smoothstep(.04,.24,v)*.76));
+    float diff = max(0.,dot(normal,sun))*smoothstep(-.11,.11,light);
+    float shadow = 1.;
+    float denom = dot(sun,uPole);
+    if (abs(denom)>.0001) {
+      float t = -dot(n,uPole)/denom;
+      if (t>0.) shadow = exp(-2.8*belt(length(n+sun*t),.012));
     }
-
-    // 真实高反差太阳照度（深邃海洋 + 锐利白云立体层次 + 漆黑夜面与点点城市微光 + 真实月食铜红本影）
-    vec3 litBody = surfCol * (diff * 1.08 * ringShadow * cloudShad * eclipseTint + 0.003);
-    litBody += vec3(0.96, 0.98, 1.0) * clouds * (cloudDiff * 1.18 * ringShadow * eclipseTint + 0.002);
-    litBody += vec3(1.0, 0.95, 0.85) * spec * 1.25 * ringShadow * eclipseTint;
-    litBody += vec3(1.0, 0.72, 0.30) * cities * 2.15;
-
-    // 真实南北极地磁极光带（Aurora Borealis/Australis，随 AI 算力/地磁指数 Kp 实时脉动！）
-    if (uIsMoon < 0.5 && uAuroraPower > 0.02) {
-      float polarBelt = exp(-pow((abs(loc.y) - 0.80) * 14.0, 2.0));
-      float lonA = atan(loc.z, loc.x);
-      float curtain = sin(lonA * 7.0 + uTime * 1.3 + fbm(loc * 6.0 + vec3(uTime * 0.25)) * 5.0) * 0.5 + 0.5;
-      float auroraMask = polarBelt * pow(curtain, 2.2) * smoothstep(0.18, -0.25, NdotL);
-      vec3 auroraCol = mix(vec3(0.12, 0.96, 0.58), vec3(0.32, 0.52, 1.0), smoothstep(0.78, 0.88, abs(loc.y)));
-      litBody += auroraCol * auroraMask * uAuroraPower * 1.65;
+    float rim = pow(1.-v,3.8);
+    float vapour = pow(1.-v,1.55)*day;
+    // 环带反照在背光面保留少量地貌，冰原和海面仍可在逆光下辨认。
+    float bounce = (.32+.68*day)*(.34+.66*abs(dot(uPole,n)));
+    vec3 ambient = vec3(.013,.019,.031)*bounce + .010*max(0.,dot(n,normalize(vec3(.56,.72,.33))));
+    col = albedo*(ambient+diff*eclipse*shadow*1.08)+emission;
+    col += .69*specular*shadow*eclipse*max(0.,light);
+    col += atmosphere*uAtmoCol*eclipse*(.007*rim+.08*vapour+1.16*rim*day);
+    col += vec3(.37,.46,.57)*rim*day*day*eclipse;
+    if (uAuroraPower>.01) {
+      float lat = (abs(local.y)-.82)*27.;
+      float streak = .5+.5*sin(31.*local.x+10.*detail+uTime*.27);
+      col += uAuroraPower*vec3(.006,.042,.035)*streak*streak*exp(-lat*lat)*(1.-smoothstep(-.18,.12,light));
     }
-
-    float fresnel = pow(1.0 - max(dot(N, -rd), 0.0), 3.8);
-    float twilight = exp(-pow((NdotL + 0.02) * 6.2, 2.0));
-    litBody += uAtmoCol * fresnel * (0.18 + 1.45 * smoothstep(-0.20, 0.45, NdotL));
-    litBody += vec3(1.0, 0.44, 0.16) * twilight * fresnel * 0.85;
-
-    col = litBody;
-    alpha = 1.0;
+    alpha = 1.;
+  } else if (dot(ro,rd)<0. && limb<1.115) {
+    float shell = exp(-max(0.,limb-1.)*85.);
+    col = eclipse*atmosphere*uAtmoCol*shell*(.008+.86*day);
+    alpha = shell*.68*atmosphere;
+    hit = -dot(ro,rd);
   }
 
-  // 仅在星球本体外缘的薄大气层壳绘制瑞利散射外晕（本体表面已由 fresnel 平滑着色，彻底消除近景圆环断层）
-  if (hitAtmo.y > 0.0 && hitPlanet.x < 0.0) {
-    float tMid = (max(0.0, hitAtmo.x) + hitAtmo.y) * 0.5;
-    vec3 aPos = ro + rd * tMid;
-    float rimDist = length(aPos);
-    float shell = exp(-max(0.0, rimDist - 1.0) * 18.0);
-    float sunSide = smoothstep(-0.32, 0.55, dot(normalize(aPos), sunDir));
-    float atmoAlpha = shell * (0.10 + 0.82 * sunSide) * 0.90;
-    col += uAtmoCol * atmoAlpha * 1.55;
-    alpha = max(alpha, clamp(atmoAlpha, 0.0, 1.0));
-  }
-
-  vec3 plumes = evalEnginePlumes(ro, rd, maxPlumeT, spinAng, uEnginePower, uTime);
-  col += plumes;
-  alpha = max(alpha, clamp(max(plumes.r, max(plumes.g, plumes.b)) * 0.85, 0.0, 1.0));
-
-  bool ringFront = (ringT > 0.0 && ringSample.a > 0.005) && (hitPlanet.x < 0.0 || ringT < hitPlanet.x);
-  if (ringFront) {
-    col = col * (1.0 - ringSample.a) + ringSample.rgb;
-    alpha = max(alpha, ringSample.a);
-    if (ringSample.a > 0.35 && (depthWorldT < 0.0 || ringT * uPlanetRadius < depthWorldT)) {
-      depthWorldT = ringT * uPlanetRadius;
-    }
-  }
-
-  if (alpha <= 0.004) discard;
-
-  // 写入精确硬件深度！让 3D 金属空间站绕到行星背后时被行星地平线真实遮挡
-  if (depthWorldT > 0.0) {
-    vec3 worldHit = uCamEye + rd * depthWorldT;
-    vec4 clipHit = uViewProj * vec4(worldHit, 1.0);
-    gl_FragDepth = clamp((clipHit.z / clipHit.w) * 0.5 + 0.5, 0.0, 0.9999);
-  } else {
-    gl_FragDepth = 0.9999;
-  }
-
-  fragColor = vec4(col, clamp(alpha, 0.0, 1.0));
+  // 使用预乘透明度，薄环只叠加一次，后方天体透过环缝可见。
+  col = ring.rgb + col*(1.-ring.a);
+  alpha = ring.a+alpha*(1.-ring.a);
+  if (alpha<.001) discard;
+  if (ringT>0. && ring.a>.5 && abs(dot(ro,uPole))>.13) hit = min(hit,ringT);
+  if (hit>1e5) hit = max(ringT,2.6)*1.01;
+  vec4 clip = uViewProj*vec4(uCamEye+rd*(max(.001,hit)*uPlanetRadius),1.);
+  gl_FragDepth = clamp(clip.z/clip.w*.5+.5,0.,1.);
+  fragColor = vec4(col,alpha);
 }
 `;
 
@@ -1638,7 +1576,7 @@ void main() {
   float r2 = dot(ndc, ndc);
 
   // 极克制的 IMAX 70mm 镜头边缘色散（仅在画面最外缘隐约可见）
-  vec2 caOff = ndc * 0.0011 * r2;
+  vec2 caOff = ndc * min(.0011, .29/float(textureSize(uScene,0).x)) * r2;
   vec3 sceneCol = vec3(
     texture(uScene, vUv + caOff).r,
     texture(uScene, vUv).g,
@@ -1674,7 +1612,7 @@ function compileShader(gl, type, src) {
   return s;
 }
 
-function linkProgram(gl, vsSrc, fsSrc) {
+export function linkProgram(gl, vsSrc, fsSrc) {
   const p = gl.createProgram();
   const vs = compileShader(gl, gl.VERTEX_SHADER, vsSrc);
   const fs = compileShader(gl, gl.FRAGMENT_SHADER, fsSrc);
@@ -1754,10 +1692,11 @@ export class CosmicRenderer {
       colorMid: gl.getUniformLocation(this.planetProg, "uColorMid"),
       atmoCol: gl.getUniformLocation(this.planetProg, "uAtmoCol"),
       ringCol: gl.getUniformLocation(this.planetProg, "uRingCol"),
-      hasRing: gl.getUniformLocation(this.planetProg, "uHasRing"),
-      enginePower: gl.getUniformLocation(this.planetProg, "uEnginePower"),
+      pole: gl.getUniformLocation(this.planetProg, "uPole"),
+      ringDensity: gl.getUniformLocation(this.planetProg, "uRingDensity"),
+      pixel: gl.getUniformLocation(this.planetProg, "uPixel"),
       auroraPower: gl.getUniformLocation(this.planetProg, "uAuroraPower"),
-      isMoon: gl.getUniformLocation(this.planetProg, "uIsMoon"),
+      terrain: gl.getUniformLocation(this.planetProg, "uTerrain"),
       eclipsePos: gl.getUniformLocation(this.planetProg, "uEclipsePos"),
       eclipseRadius: gl.getUniformLocation(this.planetProg, "uEclipseRadius"),
       seed: gl.getUniformLocation(this.planetProg, "uSeed"),
@@ -2107,7 +2046,7 @@ export class CosmicRenderer {
     gl.depthFunc(gl.LEQUAL);
     gl.depthMask(true);
     gl.enable(gl.BLEND);
-    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     gl.useProgram(this.planetProg);
     gl.uniform3fv(this.plU.camEye, cam.eye);
     gl.uniform3fv(this.plU.camRight, cam.camRight);
@@ -2124,10 +2063,11 @@ export class CosmicRenderer {
     gl.uniform3fv(this.plU.colorMid, opts.colorMid || [0.24, 0.44, 0.66]);
     gl.uniform3fv(this.plU.atmoCol, opts.atmoCol || [0.28, 0.66, 1.0]);
     gl.uniform3fv(this.plU.ringCol, opts.ringCol || [0.84, 0.80, 0.72]);
-    gl.uniform1f(this.plU.hasRing, opts.hasRing ? 1.0 : 0.0);
-    gl.uniform1f(this.plU.enginePower, opts.enginePower ?? 0.85);
+    gl.uniform3fv(this.plU.pole, opts.pole);
+    gl.uniform1f(this.plU.ringDensity, opts.ringDensity);
+    gl.uniform1f(this.plU.pixel, 2*cam.tanHalfFov/gl.drawingBufferHeight);
     gl.uniform1f(this.plU.auroraPower, opts.auroraPower ?? 0.0);
-    gl.uniform1f(this.plU.isMoon, opts.isMoon ? 1.0 : 0.0);
+    gl.uniform1f(this.plU.terrain, opts.terrain ?? 0);
     gl.uniform3fv(this.plU.eclipsePos, opts.eclipsePos || [0, 0, 0]);
     gl.uniform1f(this.plU.eclipseRadius, opts.eclipseRadius || 0.0);
     gl.uniform1f(this.plU.seed, opts.seed || 1.0);

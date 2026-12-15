@@ -1313,3 +1313,33 @@ body.clean::before,
 body.clean::after {
   height: 4.5vh;
 }
+
+/* 第三层的目标选择条保留在底栏，环面中央留给近景。 */
+.planet-view #tour, .planet-view #wall-view, .planet-view #photo,
+.planet-view #btn-reset-cam, .planet-view #credit { display:none }
+.planet-view #spin { display:inline-block !important }
+.planet-view .center-stage-hud { overflow:hidden }
+.planet-view .stage-caption, .planet-view .layer-crumb { min-width:0; max-width:100% }
+.planet-view .crumb-btn { max-width:20vw; overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+.planet-view #atlas-count { display:none }
+.planet-view #atlas-info {
+  color:#ccdef1; background:linear-gradient(90deg,transparent,#03081599 16% 84%,transparent);
+  padding:2px 18px; text-shadow:0 1px 4px #000;
+}
+.planet-view #system-view.is-current { border-color:#f5d498; color:#ffe3af }
+#orbit-hud:not([hidden]) {
+  display:flex; align-items:center; max-width:100%; gap:12px; pointer-events:auto;
+  margin-bottom:10px; padding:5px 8px; border:1px solid #b4d2f339;
+  border-radius:8px; background:rgba(3,9,19,.83); backdrop-filter:blur(10px);
+  color:#e3ebf8; font-size:12px;
+}
+#orbit-pick, #orbit-detail {
+  color:#ffe2aa; font:inherit; background:#0e1a2c; border:1px solid #98b7da45;
+  padding:4px 8px; border-radius:5px; cursor:pointer;
+}
+#orbit-pick { width:clamp(172px,21vw,345px); min-width:130px; text-overflow:ellipsis }
+#orbit-detail { color:#c3e2ff; white-space:nowrap }
+#orbit-readout { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-variant-numeric:tabular-nums }
+#orbit-readout[data-state="waiting_permission"] { color:#ffd094 }
+#orbit-detail:hover, #orbit-pick:hover { border-color:#a3d4ff }
+.planet-view.clean::before,.planet-view.clean::after { display:none }

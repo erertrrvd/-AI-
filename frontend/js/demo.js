@@ -118,6 +118,9 @@ export class AwakeningDemoRunner {
       const ctxUsed = Math.round(ctxMax * (0.28 + ((idx * 13 + this.tick) % 45) / 100));
       return {
         ...tpl,
+        // 六个演示会话属于同一个项目，任务名单独作为会话标题。
+        project_key: "demo-observatory",
+        project_name: "银河观测站",
         link: `dimo://conversation/${tpl.id}`,
         title: `${tpl.project_name}（演示）`,
         session_status: "inprogress",

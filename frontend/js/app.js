@@ -70,7 +70,8 @@ const scene = new Galaxy($("dragon-gl"), $("overlay-2d"), {
   onLayerChange: (info) => updateLayerBreadcrumb(info),
 });
 
-function updateLayerBreadcrumb({ level, projectKey, projectName, planetTitle }) {
+function updateLayerBreadcrumb({ level, projectKey, projectName, planetTitle, planetId, selectedId }) {
+  if (appState.selectedNodeId && appState.selectedNodeId !== selectedId) closeDetailDrawer();
   const bUni = $("crumb-universe");
   const s1 = $("crumb-sep-1");
   const bGal = $("crumb-galaxy");
@@ -97,6 +98,7 @@ function updateLayerBreadcrumb({ level, projectKey, projectName, planetTitle }) 
     bPla.classList.remove("hidden");
     bPla.textContent = `🪐 ${planetTitle || "主对话星球"}`;
     bPla.classList.add("active");
+    bPla.onclick = () => scene.enterPlanet(planetId);
   } else {
     s2.classList.add("hidden");
     bPla.classList.add("hidden");
@@ -488,7 +490,6 @@ function openDetailDrawer(nodeId) {
 function closeDetailDrawer() {
   appState.selectedNodeId = null;
   $("detail-drawer").classList.add("hidden");
-  scene.resetCamera();
 }
 
 function refreshDetailDrawer(state) {
