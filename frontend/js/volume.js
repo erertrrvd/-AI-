@@ -1,3 +1,4 @@
+import { buildStationMesh } from "./station-mesh.js";
 /**
  * 真 3D 物理写实宇宙与电影级 HDR 渲染内核（WebGL2）
  *
@@ -437,134 +438,7 @@ export function buildCosmicWebAndStars(webCount, starCount) {
 // groupFlag: 0 = 静止主体（主桁架/居住舱/太阳翼/散热板/通信天线）, 1 = 正向旋转离心环, -1 = 反向旋转离心环
 // matId: 0=白色隔热舱体, 1=深钛合金桁架, 2=金蓝光伏太阳翼, 3=暖白舷窗/灯带, 4=通信脉冲天线
 
-function buildStationMesh() {
-  const verts = [];
-  const pushTri = (a, b, c, n, matId, grp) => {
-    verts.push(
-      a[0], a[1], a[2], n[0], n[1], n[2], matId, grp,
-      b[0], b[1], b[2], n[0], n[1], n[2], matId, grp,
-      c[0], c[1], c[2], n[0], n[1], n[2], matId, grp
-    );
-  };
-
-  const addBox = (cx, cy, cz, sx, sy, sz, matId, grp = 0) => {
-    const hx = sx * 0.5, hy = sy * 0.5, hz = sz * 0.5;
-    const faces = [
-      { n: [1, 0, 0], pts: [[hx,-hy,-hz],[hx,hy,-hz],[hx,hy,hz],[hx,-hy,hz]] },
-      { n: [-1, 0, 0], pts: [[-hx,-hy,hz],[-hx,hy,hz],[-hx,hy,-hz],[-hx,-hy,-hz]] },
-      { n: [0, 1, 0], pts: [[-hx,hy,-hz],[-hx,hy,hz],[hx,hy,hz],[hx,hy,-hz]] },
-      { n: [0, -1, 0], pts: [[-hx,-hy,hz],[-hx,-hy,-hz],[hx,-hy,-hz],[hx,-hy,hz]] },
-      { n: [0, 0, 1], pts: [[-hx,-hy,hz],[hx,-hy,hz],[hx,hy,hz],[-hx,hy,hz]] },
-      { n: [0, 0, -1], pts: [[hx,-hy,-hz],[-hx,-hy,-hz],[-hx,hy,-hz],[hx,hy,-hz]] },
-    ];
-    for (const f of faces) {
-      const p = f.pts.map(([x, y, z]) => [cx + x, cy + y, cz + z]);
-      pushTri(p[0], p[1], p[2], f.n, matId, grp);
-      pushTri(p[0], p[2], p[3], f.n, matId, grp);
-    }
-  };
-
-  const addCylinderX = (cx, cy, cz, len, r, segs, matId, grp = 0) => {
-    const x0 = cx - len * 0.5;
-    const x1 = cx + len * 0.5;
-    for (let i = 0; i < segs; i++) {
-      const a0 = (i / segs) * TAU;
-      const a1 = ((i + 1) / segs) * TAU;
-      const c0 = cos(a0), s0 = sin(a0);
-      const c1 = cos(a1), s1 = sin(a1);
-      const am = (a0 + a1) * 0.5;
-      const nSide = [0, cos(am), sin(am)];
-      const p00 = [x0, cy + c0 * r, cz + s0 * r];
-      const p01 = [x0, cy + c1 * r, cz + s1 * r];
-      const p10 = [x1, cy + c0 * r, cz + s0 * r];
-      const p11 = [x1, cy + c1 * r, cz + s1 * r];
-      pushTri(p00, p10, p11, nSide, matId, grp);
-      pushTri(p00, p11, p01, nSide, matId, grp);
-      // 端盖
-      pushTri([x0, cy, cz], p01, p00, [-1, 0, 0], matId, grp);
-      pushTri([x1, cy, cz], p10, p11, [1, 0, 0], matId, grp);
-    }
-  };
-
-  // 添加绕 X 轴旋转的《流浪地球2》领航员级离心重力环
-  const addCentrifugeRing = (xPos, majorR, tubeW, tubeH, segs, grp) => {
-    for (let i = 0; i < segs; i++) {
-      const a0 = (i / segs) * TAU;
-      const a1 = ((i + 1) / segs) * TAU;
-      const c0 = cos(a0), s0 = sin(a0);
-      const c1 = cos(a1), s1 = sin(a1);
-      const am = (a0 + a1) * 0.5;
-      const rIn = majorR - tubeH * 0.5;
-      const rOut = majorR + tubeH * 0.5;
-      const x0 = xPos - tubeW * 0.5;
-      const x1 = xPos + tubeW * 0.5;
-      const mat = i % 3 === 0 ? 3 : 0; // 每隔 3 段嵌入暖白舷窗舱段
-
-      // 外圈面
-      const o00 = [x0, c0 * rOut, s0 * rOut];
-      const o01 = [x0, c1 * rOut, s1 * rOut];
-      const o10 = [x1, c0 * rOut, s0 * rOut];
-      const o11 = [x1, c1 * rOut, s1 * rOut];
-      pushTri(o00, o10, o11, [0, cos(am), sin(am)], mat, grp);
-      pushTri(o00, o11, o01, [0, cos(am), sin(am)], mat, grp);
-
-      // 内圈面
-      const i00 = [x0, c0 * rIn, s0 * rIn];
-      const i01 = [x0, c1 * rIn, s1 * rIn];
-      const i10 = [x1, c0 * rIn, s0 * rIn];
-      const i11 = [x1, c1 * rIn, s1 * rIn];
-      pushTri(i00, i11, i10, [0, -cos(am), -sin(am)], 1, grp);
-      pushTri(i00, i01, i11, [0, -cos(am), -sin(am)], 1, grp);
-
-      // 左右侧面
-      pushTri(i00, o00, o01, [-1, 0, 0], 0, grp);
-      pushTri(i00, o01, i01, [-1, 0, 0], 0, grp);
-      pushTri(i10, o11, o10, [1, 0, 0], 0, grp);
-      pushTri(i10, i11, o11, [1, 0, 0], 0, grp);
-    }
-    // 4 根辐射支撑桁架辐条
-    for (let s = 0; s < 4; s++) {
-      const a = (s / 4) * TAU;
-      const rMid = majorR * 0.5;
-      const cy = cos(a) * rMid;
-      const cz = sin(a) * rMid;
-      if (s % 2 === 0) addBox(xPos, cy, cz, 0.055, majorR, 0.055, 1, grp);
-      else addBox(xPos, cy, cz, 0.055, 0.055, majorR, 1, grp);
-    }
-  };
-
-  // 1) 主轴桁架与加压核心居住舱段（沿 X 轴展开）
-  addBox(0, 0, 0, 3.8, 0.14, 0.14, 1, 0);
-  addCylinderX(0, 0, 0, 1.35, 0.22, 14, 0, 0);
-  addCylinderX(-1.05, 0, 0, 0.52, 0.17, 12, 0, 0);
-  addCylinderX(1.05, 0, 0, 0.52, 0.17, 12, 0, 0);
-  // 核心对接球与观察窗灯带
-  addBox(0, 0.21, 0, 0.42, 0.06, 0.14, 3, 0);
-  addBox(0, -0.21, 0, 0.42, 0.06, 0.14, 3, 0);
-
-  // 2) 双反向旋转领航员离心重力环（外环大、副环紧随，电影级机械厚重感）
-  addCentrifugeRing(-0.42, 0.92, 0.14, 0.12, 24, 1);
-  addCentrifugeRing(0.46, 0.72, 0.11, 0.10, 20, -1);
-
-  // 3) 4 组共 8 片巨型金蓝光伏太阳翼（ISS / 领航员标志性镜面反光翼）
-  const wingXs = [-1.68, -1.28, 1.28, 1.68];
-  for (const wx of wingXs) {
-    addBox(wx, 0, 0.96, 0.26, 0.018, 1.52, 2, 0);
-    addBox(wx, 0, -0.96, 0.26, 0.018, 1.52, 2, 0);
-    // 翼根支撑杆
-    addBox(wx, 0, 0, 0.04, 0.04, 0.46, 1, 0);
-  }
-
-  // 4) 白色热控散热翼（垂直于太阳翼，matId = 5：上下文负载 >70% 时物理红热发光预警！）
-  addBox(-0.88, 0.48, 0, 0.18, 0.62, 0.016, 5, 0);
-  addBox(0.88, -0.48, 0, 0.18, 0.62, 0.016, 5, 0);
-
-  // 5) 顶部高增益定向通信天线（AI 委派协作时点亮定向信标）
-  addBox(0, 0.44, 0, 0.045, 0.42, 0.045, 1, 0);
-  addBox(0, 0.66, 0, 0.24, 0.05, 0.24, 4, 0);
-
-  return new Float32Array(verts);
-}
+// Geometry moved to station-mesh.js (V4).
 
 // ==================== WebGL2 线性 HDR 着色器管线 ====================
 
@@ -985,424 +859,252 @@ void main() {
 const PLANET_FRAG = `#version 300 es
 precision highp float;
 in vec2 vUv;
-uniform vec3 uCamEye;
-uniform vec3 uCamRight;
-uniform vec3 uCamUp;
-uniform vec3 uCamFwd;
-uniform mat4 uViewProj;
-uniform vec3 uSunDir;
-uniform float uAspect;
-uniform float uTanHalfFov;
-uniform float uTime;
-uniform vec3 uPlanetPos;
-uniform float uPlanetRadius;
-uniform vec3 uColorLit;
-uniform vec3 uColorMid;
-uniform vec3 uAtmoCol;
-uniform vec3 uRingCol;
-uniform vec3 uPole;
-uniform float uRingDensity;
-uniform float uPixel;
-uniform float uAuroraPower;
-uniform float uTerrain;
-uniform vec3 uEclipsePos;
-uniform float uEclipseRadius;
-uniform float uSeed;
 out vec4 fragColor;
-
-float hash31(vec3 p) {
-  p = fract(p * 0.1031);
-  p += dot(p, p.yzx + 33.33);
-  return fract((p.x + p.y) * p.z);
+uniform vec3 uCamEye,uCamRight,uCamUp,uCamFwd,uSunDir,uPlanetPos,uColorLit,uColorMid,uAtmoCol,uRingCol,uPole,uEclipsePos;
+uniform mat4 uViewProj;
+uniform float uAspect,uTanHalfFov,uTime,uPlanetRadius,uRingDensity,uPixel,uAuroraPower,uTerrain,uEclipseRadius,uSeed;
+uniform sampler2D uSurfaceMap,uCloudMap,uNightMap;
+uniform float uSurfaceReady,uCloudReady,uNightReady,uMoonKind;
+const float PI=3.14159265359;
+float hash31(vec3 p){p=fract(p*.1031);p+=dot(p,p.yzx+33.33);return fract((p.x+p.y)*p.z);}
+float noise3(vec3 p){vec3 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(mix(hash31(i),hash31(i+vec3(1,0,0)),f.x),mix(hash31(i+vec3(0,1,0)),hash31(i+vec3(1,1,0)),f.x),f.y),mix(mix(hash31(i+vec3(0,0,1)),hash31(i+vec3(1,0,1)),f.x),mix(hash31(i+vec3(0,1,1)),hash31(i+vec3(1,1,1)),f.x),f.y),f.z);}
+float fbm(vec3 p){float v=0.,a=.53;for(int i=0;i<6;i++){v+=a*noise3(p);p=mat3(.0,.8,.6,-.8,.36,-.48,-.6,-.48,.64)*p*2.07+vec3(3.1,1.7,5.3);a*=.49;}return v;}
+vec2 sphere(vec3 o,vec3 d,float r){float b=dot(o,d),h=b*b-dot(o,o)+r*r;if(h<0.)return vec2(-1.);h=sqrt(h);return vec2(-b-h,-b+h);}
+float sunVis(vec3 p,vec3 sun){if(dot(p,sun)>=0.)return 1.;float miss=length(cross(p,sun));return smoothstep(.997,1.007,miss);}
+float eclipse(vec3 p,vec3 sun){if(uEclipseRadius<=0.)return 1.;vec3 rel=(uPlanetPos+p*uPlanetRadius-uEclipsePos)/uEclipseRadius;return sunVis(rel,sun);}
+// Cassini-inspired C/B/A belts; radii are scaled for this fictional system.
+float ringProfile(float r,float footprint,float seed){
+ float c=smoothstep(1.32,1.38,r)*(1.-smoothstep(1.51,1.55,r))*.28;
+ float b=smoothstep(1.51,1.58,r)*(1.-smoothstep(1.91,1.943,r))*1.65;
+ float a=smoothstep(2.015,2.045,r)*(1.-smoothstep(2.45,2.53,r))*.73;
+ float f=1.-smoothstep(.001,.018,footprint);
+ float str=.80+.17*sin(73.*r+seed)+f*(.11*sin(417.*r+seed)+.07*sin(913.*r)+.045*sin(1663.*r));
+ float gaps=(1.-.94*exp(-pow(abs(r-2.335)/.006,2.)))*(1.-.8*exp(-pow(abs(r-2.465)/.003,2.)));
+ return max(0.,(c+b+a)*str*gaps);
 }
 
-float vnoise(vec3 p) {
-  vec3 i = floor(p);
-  vec3 f = fract(p);
-  f = f * f * (3.0 - 2.0 * f);
-  return mix(
-    mix(mix(hash31(i + vec3(0,0,0)), hash31(i + vec3(1,0,0)), f.x),
-        mix(hash31(i + vec3(0,1,0)), hash31(i + vec3(1,1,0)), f.x), f.y),
-    mix(mix(hash31(i + vec3(0,0,1)), hash31(i + vec3(1,0,1)), f.x),
-        mix(hash31(i + vec3(0,1,1)), hash31(i + vec3(1,1,1)), f.x), f.y),
-    f.z
-  );
+float belt(float r,float f){return ringProfile(r,f,uSeed)*uRingDensity;}
+float ringShadow(vec3 p,vec3 sun){float den=dot(sun,uPole);if(abs(den)<.00001)return 1.;float t=-dot(p,uPole)/den;return t>0.?exp(-belt(length(p+t*sun),.003)/max(.04,abs(den))):1.;}
+float phaseHG(float mu,float g){return (1.-g*g)/pow(max(.015,1.+g*g-2.*g*mu),1.5);}
+vec4 rings(vec3 o,vec3 d,vec3 sun,float stop,out float depth){
+ depth=-1.;float y=dot(o,uPole),slope=dot(d,uPole);float den=abs(slope);float t=-y/(den<.000001?.000001:slope);
+ float mu=dot(d,sun);float scatter=.075+.17*phaseHG(mu,.65)+.095*phaseHG(mu,-.28);
+ float alpha=0.;vec3 color=vec3(0.);
+ if(t>.003&&t<stop){vec3 p=o+t*d;float r=length(p);float tau=belt(r,t*uPixel/max(.04,den));
+  if(tau>.0001){alpha=1.-exp(-tau*1.65/max(.035,den));float incoming=abs(dot(sun,uPole));float direct=sunVis(p,sun)*eclipse(p,sun);float same=step(0.,dot(-d,uPole)*dot(sun,uPole));
+  float shade=mix(exp(-tau/max(.07,incoming))*.60,.28+.38*incoming,same);float micro=.9+.10*noise3(vec3(r*274.,r*19.,uSeed));vec3 ice=mix(vec3(.48,.40,.30),vec3(.84,.80,.72),smoothstep(1.52,1.68,r));ice*=mix(vec3(.96,.94,.90),uRingCol,.22);
+  color=alpha*ice*micro*(.018+direct*(shade*.68+scatter*.29));depth=t;}}
+ // Volumetric edge-on ice dust: Beer-Lambert front-to-back integration, shadow per sample.
+ float volume=(1.-smoothstep(2.77,3.44,length(o)))*(1.-smoothstep(.075,.19,abs(y)));
+ if(volume>.002){vec2 b=sphere(o,d,2.54);float lo=max(.003,b.x),hi=min(stop,b.y);if(den>.00001){lo=max(lo,t-.105/den);hi=min(hi,t+.105/den);}if(hi>lo){
+ float ds=(hi-lo)/64.,tr=1.,mean=0.,weight=0.;vec3 sum=vec3(0.);
+ for(int i=0;i<64;i++){float s=lo+(float(i)+.5)*ds;vec3 p=o+s*d;float h=dot(p,uPole);float r=length(p-uPole*h);float wake=.28+.72*pow(noise3(vec3(r*245.,dot(p,vec3(.8,.2,.3))*47.,uSeed)),1.7);float rho=belt(r,ds*.1)*wake*exp(-h*h/.00045)*3.3;float da=1.-exp(-rho*ds);float w=tr*da;float lit=sunVis(p,sun)*eclipse(p,sun);sum+=w*vec3(.77,.76,.72)*(.006+(.12+.88*lit)*(.077+scatter*.19));mean+=w*s;weight+=w;tr*=1.-da;if(tr<.005)break;}
+ color=mix(color,sum,volume);alpha=mix(alpha,1.-tr,volume);if(depth<0.&&weight>.003)depth=mean/weight;}}
+ return vec4(color,alpha);
 }
-
-float fbm(vec3 p) {
-  float v = 0.0;
-  float a = 0.5;
-  for (int i = 0; i < 5; i++) {
-    v += a * vnoise(p);
-    p = p * 2.04 + vec3(3.1, 1.7, 5.3);
-    a *= 0.5;
-  }
-  return v;
+vec2 uvMap(vec3 p){return vec2(atan(p.z,p.x)/(2.*PI)+.5,acos(clamp(p.y,-1.,1.))/PI);}
+vec3 lin(vec3 c){return pow(max(c,vec3(0.)),vec3(2.2));}
+float crater(vec3 p){vec3 i=floor(p),f=fract(p)-.5;float h=hash31(i);float r=length(f-(vec3(h,hash31(i+8.),hash31(i-11.))-.5)*.32)/(.14+.26*h);return .31*exp(-pow(abs(r-1.)*7.,2.))-.60*(1.-smoothstep(.1,1.,r));}
+vec3 material(vec3 p,out float height,out float clouds,out float spec){vec3 q=p+vec3(uSeed*.13,0.,uSeed*.29);float a=fbm(q*3.),b=fbm(q*14.+a),c=fbm(q*65.+b);height=0.;clouds=0.;spec=0.;vec3 base;
+ if(uTerrain<.5){float land=smoothstep(.46,.51,a+.22*(b-.5));float mountain=pow(max(0.,b-.3),1.2);vec3 ocean=mix(vec3(.004,.018,.065),vec3(.017,.16,.20),smoothstep(.39,.49,a));vec3 ground=mix(vec3(.037,.13,.035),vec3(.43,.29,.13),smoothstep(.46,.74,b+abs(p.y)*.12));base=mix(ocean,ground,land);base=mix(base,vec3(.73,.78,.83),smoothstep(.82,.97,abs(p.y)+.12*(b-.5)));height=land*mountain*.013;spec=(1.-land)*.18;}
+ else if(uTerrain==1.||uTerrain==5.||uTerrain==7.){float lat=p.y+.06*(b-.5)+.021*(c-.5);float vortex=exp(-dot(vec2(p.x+.22,(p.y-.22)*2.6),vec2(p.x+.22,(p.y-.22)*2.6))*16.)*smoothstep(.1,.6,p.z);lat+=vortex*.085*sin(32.*p.x+uSeed);float band=.50+.22*sin(lat*35.+uSeed)+.10*sin(lat*81.+b*3.)+.045*sin(lat*194.+c*4.);vec3 dark=uTerrain==7.?vec3(.012,.044,.13):uTerrain==5.?vec3(.24,.22,.13):vec3(.26,.13,.062);vec3 bright=uTerrain==7.?vec3(.18,.37,.57):uTerrain==5.?vec3(.77,.69,.47):vec3(.78,.59,.39);base=mix(dark,bright,clamp(band+(b-.5)*.42,0.,1.));base=mix(base,vec3(.44,.18,.07),vortex*.69*step(.5,1.-abs(uTerrain-1.)));base*=.84+.23*c;}
+ else {float pits=crater(q*4.)+.46*crater(q*12.)+.21*crater(q*35.);float ridges=abs(fbm(q*8.+b*.6)-.5);height=.012*(a+b*.5+c*.17+pits*.53);vec3 dark=uTerrain==4.?vec3(.12,.035,.013):uTerrain==3.?vec3(.07,.13,.18):vec3(.07,.063,.056);vec3 bright=uTerrain==4.?vec3(.54,.23,.088):uTerrain==3.?vec3(.66,.75,.78):vec3(.37,.35,.31);base=mix(dark,bright,smoothstep(.19,.77,a*.56+b*.32+c*.12+pits*.12));if(uTerrain==3.){base*=.68+.32*smoothstep(.004,.035,ridges);spec=.10;}base*=.82+.33*c;}
+ if(uMoonKind>.5){
+  float impact=crater(q*5.)+.48*crater(q*17.)+.22*crater(q*49.);float grit=fbm(q*105.);float ridge=abs(fbm(q*8.+b*.7)-.5);float fineRidge=abs(fbm(q*28.+c*.3)-.5);
+  if(uMoonKind<1.5){float maria=smoothstep(.36,.64,a+.16*(b-.5));base=mix(vec3(.085,.079,.072),vec3(.38,.36,.33),maria)*(.72+.5*b+.16*grit);height=.019*(a*.33+b*.25+impact*.60);}
+  else if(uMoonKind<2.5){float fracture=1.-smoothstep(.006,.027,ridge);float hair=1.-smoothstep(.002,.012,fineRidge);base=mix(vec3(.58,.67,.70),vec3(.20,.13,.09),clamp(fracture*.66+hair*.30,0.,1.));base*=.72+.39*b; height=.008*(b+impact*.4-fracture*.28);spec=.08;}
+  else if(uMoonKind<3.5){float dune=sin((p.y+.20*b)*61.+12.*a+5.*c);float haze=smoothstep(.33,.69,a+.18*b);base=mix(vec3(.18,.084,.027),vec3(.62,.36,.10),haze)*(.87+.13*dune);height=.004*b;spec=.015;}
+  else {float sulfur=smoothstep(.35,.65,a+.22*b);float hot=1.-smoothstep(.003,.015,abs(fbm(q*15.+b)-.5));base=mix(vec3(.12,.075,.034),vec3(.67,.46,.105),sulfur);base=mix(base,vec3(.39,.09,.025),hot*.48);height=.010*(b+impact*.20);}
+ }
+ if(uSurfaceReady>.5){vec3 tex=lin(texture(uSurfaceMap,uvMap(p)).rgb);float lum=dot(tex,vec3(.299,.587,.114));base=tex*(.88+.14*b+.08*c);if(uTerrain<.5){float water=smoothstep(.04,.16,tex.b-tex.r);spec=.22*water;height=(1.-water)*(.004+.011*lum+.004*b);}else if(uMoonKind>.5||uTerrain==2.||uTerrain==4.||uTerrain==6.){height=mix(height,.018*lum+.006*b,.62);}}
+ if(uMoonKind<.5&&uTerrain<.5){vec3 wind=p;float ang=uTime*.006;wind.xz=mat2(cos(ang),sin(ang),-sin(ang),cos(ang))*wind.xz;float warp=fbm(wind*5.);clouds=smoothstep(.40,.70,fbm(wind*vec3(8.,12.,8.)+warp*2.)+.08*(c-.5));if(uCloudReady>.5)clouds=smoothstep(.08,.77,texture(uCloudMap,uvMap(wind)).r);}
+ return base;}
+// Approximate single scattering in spherical exponential atmosphere, view and solar optical depth.
+vec4 air(vec3 o,vec3 d,vec3 sun,float surfaceT,float atm,float scale){
+ if(atm<.001)return vec4(0.);float outer=1.+scale*7.;vec2 a=sphere(o,d,outer);float lo=max(0.,a.x),hi=min(a.y,surfaceT);if(hi<=lo)return vec4(0.);
+ vec3 betaR=mix(vec3(.22,.48,1.0),max(vec3(.12),uAtmoCol),uMoonKind>2.5&&uMoonKind<3.5?.94:.34)*(.042*atm/scale);vec3 betaM=vec3(.012*atm/scale);float mu=dot(d,sun);float pr=.75*(1.+mu*mu),pm=phaseHG(mu,.72)*.22;float ds=(hi-lo)/16.;vec3 sum=vec3(0.),trans=vec3(1.);
+ for(int i=0;i<16;i++){vec3 p=o+d*(lo+(float(i)+.5)*ds);float h=max(0.,length(p)-1.);float r=exp(-h/scale),m=exp(-h/(scale*.43));vec3 ext=betaR*r+betaM*m;vec3 delta=exp(-ext*ds);float vis=sunVis(p,sun)*eclipse(p,sun);if(vis>.001){float len=sphere(p,sun,outer).y;float dl=max(0.,len)/8.;vec2 od=vec2(0.);for(int j=0;j<8;j++){float sh=max(0.,length(p+sun*((float(j)+.5)*dl))-1.);od+=vec2(exp(-sh/scale),exp(-sh/(scale*.43)))*dl;}vec3 sunlight=exp(-betaR*od.x-betaM*od.y);sum+=trans*(vec3(1.)-delta)*(betaR*r*pr+betaM*m*pm)/max(ext,vec3(.00001))*sunlight*vis; }trans*=delta;}
+ float opacity=clamp(1.-dot(trans,vec3(.2126,.7152,.0722)),0.,1.);return vec4(sum*.78,opacity);
 }
-
-vec2 intersectSphere(vec3 ro, vec3 rd, float rad) {
-  float b = dot(ro, rd);
-  float c = dot(ro, ro) - rad * rad;
-  float h = b * b - c;
-  if (h < 0.0) return vec2(-1.0);
-  h = sqrt(h);
-  return vec2(-b - h, -b + h);
-}
-
-// 月球、岩质行星共享的环形山。每个网格有独立的坑心、半径和隆起边缘。
-float craters(vec3 p) {
-  vec3 cell = floor(p);
-  vec3 f = fract(p)-.5;
-  float seed = hash31(cell);
-  vec3 jitter = vec3(seed,hash31(cell+9.),hash31(cell-3.))-.5;
-  float r = length(f-jitter*.21)/(.12+.245*seed);
-  float rim = (r-1.)*6.;
-  return .34*exp(-rim*rim)-.54*(1.-smoothstep(.22,1.,r));
-}
-
-// 光学厚度在主缝、窄缝和外缘连续衰减，细纹随像素覆盖范围过滤。
-float belt(float r, float footprint) {
-  float inner = smoothstep(1.32,1.65,r);
-  float outer = 1.-smoothstep(2.45,2.53,r);
-  float gap = 1.966+.044*sin(uSeed);
-  float fine = 1.-smoothstep(.003,.024,footprint);
-  float density = inner*outer*(.83+.17*sin(r*37.+uSeed));
-  density *= .022+.978*smoothstep(.041,.053,abs(r-gap));
-  float nick = (r-2.335)*128.;
-  density *= 1.-.76*exp(-nick*nick)*fine;
-  density *= 1.+fine*(.096*sin(208.*r+uSeed)+.08*sin(r*436.)+.065*sin(r*719.));
-  density *= mix(1.,.64,smoothstep(gap+.04,gap+.12,r));
-  return density*uRingDensity;
-}
-
-float lightAt(vec3 p,vec3 sun) {
-  float dist = length(p+sun*max(0.,-dot(p,sun)));
-  return .035+.965*smoothstep(.975,1.045,dist);
-}
-
-// 近景沿视线积分冰尘厚度，远景使用同一层的解析交点。以行星表面截短背面光程。
-vec4 ringLayer(vec3 ro,vec3 rd,vec3 sun,float surfaceT,out float depth) {
-  float y = dot(ro,uPole), slope = dot(rd,uPole);
-  float nearby = 1.-smoothstep(2.62,3.25,length(ro));
-  float grazing = 1.-smoothstep(.056,.26,abs(y));
-  float vol = nearby*grazing;
-  float t = -y/(abs(slope)<.000001 ? .000001 : slope);
-  float opacity = 0., shade = 0.;
-  depth = -1.;
-  if (t>.006 && t<surfaceT) {
-    vec3 p = ro+rd*t;
-    float r = length(p);
-    if (r>1.32 && r<2.53) {
-      float tau = belt(r,t*uPixel/max(.016,abs(slope)));
-      opacity = 1.-exp(-tau*1.4/max(.22,abs(slope)));
-      shade = lightAt(p,sun)*(.61+.052*sin(12.*r)+.051*sin(26.*r+uSeed));
-      depth = t;
-    }
-  }
-  vec3 ice = uRingCol * shade * opacity;
-  if (vol>.001) {
-    vec2 outer = intersectSphere(ro,rd,2.54);
-    float stop = min(surfaceT,outer.y);
-    float start = max(.004,outer.x);
-    if (stop>start) {
-      // 视线离开垂直尘层后不再采样，避免陡角看向环面时出现色阶。
-      if (abs(slope)>.0001) {
-        stop = min(stop,t+.135/abs(slope));
-        start = max(start,t-.135/abs(slope));
-      }
-      float stepLen = max(0.,stop-start)/10.;
-      float sum = 0., lit = 0., mean = 0.;
-      for (int i=0;i<10;i++) {
-        float s = start + (float(i)+.5)*stepLen;
-        vec3 p = ro+rd*s;
-        float height = dot(p,uPole);
-        float r = length(p);
-        float density = smoothstep(1.32,1.65,r)*(1.-smoothstep(2.45,2.53,r));
-        density *= smoothstep(.041,.053,abs(r-(1.966+.044*sin(uSeed))));
-        float dust = exp(-height*height*780.)*density*uRingDensity*stepLen;
-        sum += dust;
-        lit += dust*lightAt(p,sun);
-        mean += s*dust;
-      }
-      float alpha = 1.-exp(-sum*1.08);
-      vec3 fine = alpha*uRingCol*(.079+.18*lit/max(.001,sum));
-      ice = mix(ice,fine,vol);
-      opacity = mix(opacity,alpha,vol);
-      if (sum>.001 && depth<0.) depth = mean/sum;
-    }
-  }
-  return vec4(ice,opacity);
-}
-
-void main() {
-  vec2 ndc = vUv*2.-1.;
-  vec3 rd = normalize(uCamFwd + uCamRight*(ndc.x*uAspect*uTanHalfFov)+uCamUp*(ndc.y*uTanHalfFov));
-  vec3 ro = (uCamEye-uPlanetPos)/uPlanetRadius;
-  vec3 sun = normalize(uSunDir);
-  vec2 sphere = intersectSphere(ro,rd,1.);
-  float limb = length(cross(ro,rd));
-  float surfaceT = sphere.x>0. ? sphere.x : 1e6;
-  if ((limb>2.54 || dot(ro,rd)>0.) && length(ro)>2.54) discard;
-  float ringT;
-  vec4 ring = ringLayer(ro,rd,sun,surfaceT,ringT);
-  float hit = surfaceT;
-  vec3 col = vec3(0);
-  float alpha = 0.;
-  float atmosphere = uTerrain==2. || uTerrain==6. ? .12 : uTerrain==4. ? .48 : 1.;
-  vec3 tangent = normalize(ro-rd*dot(ro,rd)+vec3(.000001));
-  float day = smoothstep(-.14,.72,dot(tangent,sun));
-  float eclipse = 1.;
-  if (uEclipseRadius>0.) {
-    vec3 rel = uPlanetPos-uEclipsePos;
-    float miss = length(rel+sun*max(0.,-dot(rel,sun)))/uEclipseRadius;
-    eclipse = .06+.94*smoothstep(.85,1.15,miss);
-  }
-  if (sphere.x>0.) {
-    vec3 n = normalize(ro+rd*sphere.x);
-    float angle = uTime*.024+uSeed;
-    vec3 local = vec3(dot(n,vec3(uPole.y,-uPole.x,0.)),dot(n,uPole),n.z);
-    local.xz = mat2(cos(angle),sin(angle),-sin(angle),cos(angle))*local.xz;
-    vec3 q = local+vec3(uSeed*.18,-uSeed*.04,uSeed*.32);
-    float large = fbm(q*3.12), detail = fbm(q*14.2+large);
-    float rough = vnoise(q*163.);
-    float light = dot(n,sun);
-    float v = clamp(dot(n,-rd),0.,1.);
-    float altitude = 0., specular = 0.;
-    vec3 albedo, emission = vec3(0);
-    if (uTerrain<.5) {
-      // 海陆分界、浅海、冰帽和随风漂移的云影。
-      float coast = large+.22*(detail-.5);
-      float land = smoothstep(.48,.52,coast);
-      albedo = mix(uColorMid*(.20+.54*smoothstep(.41,.49,coast)),uColorLit*(.21+.64*detail),land);
-      albedo = mix(albedo,vec3(.89,.94,1.),smoothstep(.79,.96,abs(local.y)+.1*detail));
-      float vapour = fbm(q*vec3(6.,9.,6.)+detail*1.2+vec3(.013*uTime,0.,0.));
-      float cloud = smoothstep(.44,.72,vapour+.11*(rough-.5));
-      albedo = mix(albedo,vec3(.93,.96,1.),cloud);
-      specular = pow(max(0.,dot(n,normalize(sun-rd))),72.)*(1.-cloud)*(1.-land);
-      float city = vnoise(q*120.)*vnoise(q*51.);
-      emission = vec3(.55,.26,.07)*smoothstep(.69,.84,city)*land*(1.-cloud)*(1.-smoothstep(-.23,.01,light));
-      altitude = .0011*(detail+cloud);
-    } else if (uTerrain==1. || uTerrain==5. || uTerrain==7.) {
-      // 纬向急流和椭圆风暴共用自转轴，避免云带粘在屏幕上。
-      vec2 vortex = vec2(local.x+.23,(local.y-.21)*2.4);
-      float storm = exp(-dot(vortex,vortex)*19.)*smoothstep(.3,.64,local.z);
-      float lat = local.y+.075*(detail-.5)+.032*(large-.5)+storm*.13*sin(length(vortex)*37.);
-      float bands = .5+.16*sin(lat*34.+uSeed)+.115*sin(lat*85.)+.06*sin(lat*155.+large*6.);
-      float power = uTerrain==7. ? .33 : uTerrain==5. ? .7 : 1.;
-      float tone = power*(bands+.26*(detail-.5))+.11*large;
-      albedo = mix(uColorMid*.6,uColorLit,clamp(tone,0.,1.));
-      albedo = mix(albedo,uColorMid*1.26,storm*.87);
-      albedo *= .92+.13*rough;
-    } else if (uTerrain==3.) {
-      // 冰原的断裂带和浅层散射。
-      float fault = abs(fbm(q*5.+detail*.39)-.52);
-      float ice = smoothstep(.004,.046,fault);
-      albedo = mix(uColorMid*.62,uColorLit,ice)*(.34+.63*detail+.19*large);
-      altitude = .003*(ice*.62+detail*.75+.08*rough);
-      specular = .38*pow(max(0.,dot(n,normalize(sun-rd))),32.);
-    } else {
-      float lava = abs(fbm(q*4.3+detail*.52)-.5);
-      float crater = craters(q*4.5)+.42*craters(q*13.1)+.18*craters(q*30.);
-      float erosion = fbm(q*36.+detail);
-      float height = .45*large+.39*detail+.16*erosion;
-      if (uTerrain==4.) {
-        float ridges = abs(2.*large-1.);
-        height += .14*cos(ridges*27.+detail*4.)+.1*crater;
-      } else {
-        height += crater*.32;
-      }
-      albedo = mix(uColorMid*.42,uColorLit*.94,smoothstep(.26,.8,height))*(.73+.38*rough);
-      altitude = .024*(height+.06*rough);
-      if (uTerrain==6.) {
-        emission = vec3(.39,.06,.009)*(1.-smoothstep(.002,.012,lava))*smoothstep(.43,.68,detail);
-      }
-    }
-
-    // 屏幕空间高度导数为岩壁、坑缘和冰裂提供局部法线。
-    vec3 dx = dFdx(n), dy = dFdy(n);
-    vec3 relief = cross(dx+n*dFdx(altitude),dy+n*dFdy(altitude));
-    vec3 normal = normalize(mix(n,normalize(relief+1e-12*n),smoothstep(.04,.24,v)*.76));
-    float diff = max(0.,dot(normal,sun))*smoothstep(-.11,.11,light);
-    float shadow = 1.;
-    float denom = dot(sun,uPole);
-    if (abs(denom)>.0001) {
-      float t = -dot(n,uPole)/denom;
-      if (t>0.) shadow = exp(-2.8*belt(length(n+sun*t),.012));
-    }
-    float rim = pow(1.-v,3.8);
-    float vapour = pow(1.-v,1.55)*day;
-    // 环带反照在背光面保留少量地貌，冰原和海面仍可在逆光下辨认。
-    float bounce = (.32+.68*day)*(.34+.66*abs(dot(uPole,n)));
-    vec3 ambient = vec3(.013,.019,.031)*bounce + .010*max(0.,dot(n,normalize(vec3(.56,.72,.33))));
-    col = albedo*(ambient+diff*eclipse*shadow*1.08)+emission;
-    col += .69*specular*shadow*eclipse*max(0.,light);
-    col += atmosphere*uAtmoCol*eclipse*(.007*rim+.08*vapour+1.16*rim*day);
-    col += vec3(.37,.46,.57)*rim*day*day*eclipse;
-    if (uAuroraPower>.01) {
-      float lat = (abs(local.y)-.82)*27.;
-      float streak = .5+.5*sin(31.*local.x+10.*detail+uTime*.27);
-      col += uAuroraPower*vec3(.006,.042,.035)*streak*streak*exp(-lat*lat)*(1.-smoothstep(-.18,.12,light));
-    }
-    alpha = 1.;
-  } else if (dot(ro,rd)<0. && limb<1.115) {
-    float shell = exp(-max(0.,limb-1.)*85.);
-    col = eclipse*atmosphere*uAtmoCol*shell*(.008+.86*day);
-    alpha = shell*.68*atmosphere;
-    hit = -dot(ro,rd);
-  }
-
-  // 使用预乘透明度，薄环只叠加一次，后方天体透过环缝可见。
-  col = ring.rgb + col*(1.-ring.a);
-  alpha = ring.a+alpha*(1.-ring.a);
-  if (alpha<.001) discard;
-  if (ringT>0. && ring.a>.5 && abs(dot(ro,uPole))>.13) hit = min(hit,ringT);
-  if (hit>1e5) hit = max(ringT,2.6)*1.01;
-  vec4 clip = uViewProj*vec4(uCamEye+rd*(max(.001,hit)*uPlanetRadius),1.);
-  gl_FragDepth = clamp(clip.z/clip.w*.5+.5,0.,1.);
-  fragColor = vec4(col,alpha);
+void main(){vec2 ndc=vUv*2.-1.;vec3 d=normalize(uCamFwd+uCamRight*ndc.x*uAspect*uTanHalfFov+uCamUp*ndc.y*uTanHalfFov);vec3 o=(uCamEye-uPlanetPos)/uPlanetRadius;vec3 sun=normalize(uSunDir);vec2 s=sphere(o,d,1.);float surfaceT=s.x>0.?s.x:1e6;float limb=length(cross(o,d));if((limb>2.54||dot(o,d)>0.)&&length(o)>2.54)discard;
+ float rt;vec4 ring=rings(o,d,sun,surfaceT,rt);vec3 col=vec3(0.);float alpha=0.;float hit=surfaceT;
+ float atm=uTerrain==2.||uTerrain==6.?0.:uTerrain==4.?.29:1.;float scale=uTerrain==4.?.0035:uTerrain==1.||uTerrain==5.||uTerrain==7.?.009:.0055;if(uMoonKind>.5){atm=uMoonKind>2.5&&uMoonKind<3.5?1.9:0.;scale=.017;}
+ if(surfaceT<1e5){vec3 n=normalize(o+surfaceT*d);vec3 p=vec3(dot(n,vec3(uPole.y,-uPole.x,0.)),dot(n,uPole),n.z);float angle=uTime*.024+uSeed;if(uMoonKind>.5){vec3 toPrimary=normalize(uEclipsePos-uPlanetPos);angle=-atan(toPrimary.z,dot(toPrimary,vec3(uPole.y,-uPole.x,0.)))+uSeed;}p.xz=mat2(cos(angle),sin(angle),-sin(angle),cos(angle))*p.xz;float height,cloud,spec;vec3 base=material(p,height,cloud,spec);vec3 dx=dFdx(n),dy=dFdy(n);vec3 relief=cross(dx+n*dFdx(height),dy+n*dFdy(height));relief*=dot(relief,n)<0.?-1.:1.;vec3 normal=normalize(mix(n,normalize(relief+1e-9*n),.84*smoothstep(.10,.40,dot(n,-d))));float light=max(0.,dot(normal,sun))*smoothstep(-.02,.035,dot(n,sun));float visibility=eclipse(n,sun)*ringShadow(n,sun);float cloudCast=1.;if(uMoonKind<.5&&uTerrain<.5&&uCloudReady>.5){vec3 sw=p+vec3(.0045,.0018,-.0035);float angC=uTime*.006;sw.xz=mat2(cos(angC),sin(angC),-sin(angC),cos(angC))*sw.xz;cloudCast=1.-.42*smoothstep(.16,.78,texture(uCloudMap,uvMap(sw)).r);}vec3 amb=vec3(.0015,.0035,.007)*(.25+.75*uRingDensity);if(uMoonKind>.5){vec3 pr=uEclipsePos-uPlanetPos;float pd=max(.01,length(pr));vec3 toward=pr/pd;float phase=.5-.5*dot(toward,sun);amb+=vec3(.48,.36,.22)*max(0.,dot(n,toward))*phase*pow(clamp(uEclipseRadius/pd,0.,1.),2.)*.28;}col=base*(amb+light*visibility*cloudCast*1.24);if(cloud>.001){float clLight=max(0.,dot(n,sun))*smoothstep(-.02,.04,dot(n,sun));col=col*(1.-cloud*.92)+vec3(.84,.87,.90)*cloud*(amb+clLight*visibility*1.04);}col+=vec3(.95,.97,1.)*spec*pow(max(0.,dot(normal,normalize(sun-d))),110.)*light*visibility*cloudCast*(1.-cloud);if(uTerrain<.5&&uNightReady>.5)col+=lin(texture(uNightMap,uvMap(p)).rgb)*.42*(1.-smoothstep(-.15,.03,dot(n,sun)))*(1.-cloud);if(uAuroraPower>.01&&uTerrain<.5)col+=vec3(.005,.033,.018)*uAuroraPower*exp(-pow(abs(abs(p.y)-.85)*45.,2.))*(1.-smoothstep(-.15,.08,dot(n,sun)));alpha=1.;}
+ vec4 atmosphere=air(o,d,sun,surfaceT,atm,scale);col=col*(1.-atmosphere.a)+atmosphere.rgb;alpha=alpha+(1.-alpha)*atmosphere.a;if(hit>1e5&&atmosphere.a>.001)hit=max(.001,-dot(o,d));
+ col=ring.rgb+col*(1.-ring.a);alpha=ring.a+alpha*(1.-ring.a);if(alpha<.001)discard;if(rt>0.&&ring.a>.88&&abs(dot(o,uPole))>.13)hit=min(hit,rt);if(hit>1e5){gl_FragDepth=.999999;}else{vec4 clip=uViewProj*vec4(uCamEye+d*max(.001,hit)*uPlanetRadius,1.);gl_FragDepth=clamp(clip.z/clip.w*.5+.5,0.,1.);}fragColor=vec4(col,alpha);
 }
 `;
 
 // 通道 4：真 3D 程序化金属空间站 PBR 着色器（GGX 太阳翼反光 + 解析行星本影遮阳 + 行星反照光 + 硬件深度遮挡）
 const STATION_VERT = `#version 300 es
 precision highp float;
-layout(location = 0) in vec3 aPos;
-layout(location = 1) in vec3 aNormal;
-layout(location = 2) in vec2 aMeta; // x=matId, y=groupFlag (1/-1 为反向旋转双离心重力环)
-
-uniform mat4 uViewProj;
-uniform mat4 uModel;
-uniform float uTime;
-
-out vec3 vWorldPos;
-out vec3 vWorldNormal;
-out float vMatId;
-
-void main() {
-  vec3 lp = aPos;
-  vec3 ln = aNormal;
-
-  // 双离心重力环绕主轴 X 实时反向旋转
-  if (abs(aMeta.y) > 0.5) {
-    float ang = uTime * 0.55 * aMeta.y;
-    float ca = cos(ang), sa = sin(ang);
-    lp = vec3(lp.x, lp.y * ca - lp.z * sa, lp.y * sa + lp.z * ca);
-    ln = vec3(ln.x, ln.y * ca - ln.z * sa, ln.y * sa + ln.z * ca);
-  }
-
-  vec4 world = uModel * vec4(lp, 1.0);
-  vWorldPos = world.xyz;
-  vWorldNormal = normalize(mat3(uModel) * ln);
-  vMatId = aMeta.x;
-  gl_Position = uViewProj * world;
+layout(location=0) in vec3 aPos;layout(location=1) in vec3 aNormal;layout(location=2) in vec2 aMeta;
+uniform mat4 uViewProj,uModel;uniform float uTime;
+out vec3 vWorldPos,vWorldNormal,vLocal,vLocalNormal;flat out float vMatId;out float vMotion;
+float cycle(float t,float lo,float hi){return smoothstep(lo,hi,t);}
+void main(){
+ vec3 p=aPos,n=aNormal;vLocal=p;vLocalNormal=n;vMotion=0.;float g=aMeta.y;
+ if(abs(g)>.5&&abs(g)<1.5){float a=uTime*.25*g;mat2 r=mat2(cos(a),sin(a),-sin(a),cos(a));p.yz=r*p.yz;n.yz=r*n.yz;}
+ else if(g>9.5&&g<11.5){
+   float t=mod(uTime+(g-10.)*32.,64.);
+   // Hold -> outer approach -> soft capture -> hard dock -> release -> reverse -> hold.
+   float away=1.-cycle(t,0.,18.)+cycle(t,38.,56.);
+   float hold=1.-cycle(t,0.,7.)+cycle(t,49.,56.);
+   p.x+=sign(aPos.x)*2.15*away;
+   p.y+=.42*hold;
+   vMotion=.8*(1.-cycle(t,14.,18.))*cycle(t,0.,2.)+.8*cycle(t,38.,40.)*(1.-cycle(t,54.,56.));
+ }else if(g>19.5&&g<23.5){
+   float t=mod(uTime,32.);
+   float travel=cycle(t,9.,19.)-cycle(t,26.,32.);
+   // Crane moves from pickup to delivery. Cargo is left at destination until next return.
+   p.x+=sign(aPos.x)*mix(-.38,.38,travel);
+   float lift=cycle(t,4.,9.)-cycle(t,19.,24.);
+   if(g>20.5&&g<21.5)p.y+=.055*lift-.075;
+   if(g>21.5)p.y+=(.055*lift-.075)*(1.-smoothstep(.405,.465,aPos.y));
+   vMotion=cycle(t,3.,5.)*(1.-cycle(t,23.,25.));
+ }else if(g>29.5&&g<31.5){
+   // Small service figures walking on the exposed observation deck; no physics claims.
+   float t=uTime*.16+(g-30.)*2.7;float q=sin(t);
+   p.x+=.22*q; p.y+=.003*abs(sin(t*14.));
+ }
+ vec4 w=uModel*vec4(p,1.);vWorldPos=w.xyz;vWorldNormal=normalize(mat3(uModel)*n);vMatId=aMeta.x;gl_Position=uViewProj*w;
 }
 `;
 
 const STATION_FRAG = `#version 300 es
 precision highp float;
-in vec3 vWorldPos;
-in vec3 vWorldNormal;
-in float vMatId;
-
-uniform vec3 uCamEye;
-uniform vec3 uSunDir;
-uniform vec3 uPlanetPos;
-uniform float uPlanetRadius;
-uniform vec3 uPlanetAtmo;
-uniform vec3 uStatusColor;
-uniform float uSignalPulse;
-uniform float uThermalLoad;
-uniform float uTime;
+in vec3 vWorldPos,vWorldNormal,vLocal,vLocalNormal;flat in float vMatId;in float vMotion;
+uniform vec3 uCamEye,uSunDir,uPlanetPos,uPlanetAtmo,uStatusColor,uPrimaryPos;
+uniform float uPlanetRadius,uPrimaryRadius,uSignalPulse,uThermalLoad,uTime;
+uniform sampler2D uStationShadow;
+uniform mat4 uStationLightVP;
+uniform float uStationShadowReady,uStationShadowPixel;
 out vec4 fragColor;
-
-// 简化 GGX 高光项（真实金属太阳翼与隔热箔反光）
-float ggxSpec(vec3 N, vec3 V, vec3 L, float rough) {
-  vec3 H = normalize(V + L);
-  float NdotH = max(dot(N, H), 0.0);
-  float a = rough * rough;
-  float a2 = a * a;
-  float denom = NdotH * NdotH * (a2 - 1.0) + 1.0;
-  return a2 / max(0.0008, 3.1415926 * denom * denom);
+float selfShadow(vec3 p,vec3 N,vec3 L){
+ if(uStationShadowReady<.5)return 1.;
+ float worldTexel=2.*uStationShadowPixel/max(.000001,length(uStationLightVP[0].xyz));
+ vec4 clip=uStationLightVP*vec4(p+N*worldTexel*(.8+1.2*(1.-max(0.,dot(N,L)))),1.);vec3 q=clip.xyz/clip.w*.5+.5;
+ if(any(lessThan(q,vec3(0.)))||any(greaterThan(q,vec3(1.))))return 1.;
+ float bias=.00032+.00115*(1.-max(0.,dot(N,L)));float vis=0.;
+ for(int j=-1;j<=1;j++)for(int i=-1;i<=1;i++){
+  float z=texture(uStationShadow,q.xy+vec2(float(i),float(j))*uStationShadowPixel).r;
+  vis+=step(q.z-bias,z);
+ }
+ return vis/9.;
 }
-
-// 解析球体本影遮阳：空间站绕到行星背后进入本影后，太阳直射熄灭！
-float planetSunVisibility(vec3 pos, vec3 sunDir, vec3 planetPos, float planetR) {
-  if (planetR <= 0.001) return 1.0;
-  vec3 rel = pos - planetPos;
-  float proj = dot(rel, sunDir);
-  if (proj > 0.0) return 1.0; // 在行星向阳侧，完全受光
-  vec3 perp = rel - sunDir * proj;
-  float dist = length(perp);
-  // 真实半影软边过渡（空间站从行星漆黑本影转出时，太阳翼先亮起一线金白强光！）
-  return smoothstep(planetR * 0.96, planetR * 1.06, dist);
+float visibility(vec3 p,vec3 L,vec3 c,float r){if(r<=0.)return 1.;vec3 q=p-c;if(dot(q,L)>0.)return 1.;return smoothstep(.996*r,1.012*r,length(cross(q,L)));}
+float hash(vec3 p){p=fract(p*.1031);p+=dot(p,p.yzx+33.33);return fract((p.x+p.y)*p.z);}
+float noise(vec3 p){vec3 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(mix(hash(i),hash(i+vec3(1,0,0)),f.x),mix(hash(i+vec3(0,1,0)),hash(i+vec3(1,1,0)),f.x),f.y),mix(mix(hash(i+vec3(0,0,1)),hash(i+vec3(1,0,1)),f.x),mix(hash(i+vec3(0,1,1)),hash(i+vec3(1,1,1)),f.x),f.y),f.z);}
+float filtNoise(vec3 p){float w=max(length(dFdx(p)),length(dFdy(p)));return mix(noise(p),.5,smoothstep(.45,1.9,w));}
+float line(float x,float width){float f=abs(fract(x+.5)-.5),aa=max(.001,fwidth(x));return (1.-smoothstep(width-aa,width+aa,f))*(1.-smoothstep(.35,.85,aa));}
+vec2 uvFor(int axis){return axis==0?vLocal.yz:axis==1?vLocal.xz:vLocal.xy;}
+vec4 panel(vec2 p){
+ vec2 q=p*vec2(8.4,13.5);q.y+=.5*mod(floor(q.x),2.);
+ vec2 f=fract(q);float edge=max(line(q.x,.011),line(q.y,.015));
+ float shoulder=max(line(q.x-.037,.011),line(q.y-.043,.012));
+ vec2 corner=min(f,1.-f)-vec2(.105,.12);float rr=length(corner);
+ float bolt=(1.-smoothstep(.037,.065,rr))*(1.-smoothstep(.3,.8,max(fwidth(q.x),fwidth(q.y))));
+ float color=hash(vec3(floor(q),3.));
+ return vec4(edge,shoulder,bolt,color);
 }
-
-void main() {
-  vec3 N = normalize(vWorldNormal);
-  vec3 V = normalize(uCamEye - vWorldPos);
-  vec3 L = normalize(uSunDir);
-
-  float sunVis = planetSunVisibility(vWorldPos, L, uPlanetPos, uPlanetRadius);
-  float NdotL = max(dot(N, L), 0.0);
-
-  // 来自下方明亮行星云层的天蓝反照光（Earthshine / Planet Albedo Bounce）
-  vec3 toPlanet = normalize(uPlanetPos - vWorldPos);
-  float planetLitSide = smoothstep(-0.35, 0.55, dot(-toPlanet, L));
-  float bounce = max(dot(N, toPlanet), 0.0) * (0.14 + 0.34 * planetLitSide);
-
-  vec3 baseCol;
-  float rough;
-  float metal;
-  vec3 emissive = vec3(0.0);
-
-  if (vMatId < 0.5) {
-    // 0: 白色多层隔热舱体（NASA/UEG 空间站白陶瓷隔热层）
-    baseCol = vec3(0.86, 0.89, 0.93);
-    rough = 0.42;
-    metal = 0.15;
-  } else if (vMatId < 1.5) {
-    // 1: 深钛合金桁架
-    baseCol = vec3(0.28, 0.32, 0.38);
-    rough = 0.36;
-    metal = 0.78;
-  } else if (vMatId < 2.5) {
-    // 2: 金蓝光伏太阳翼（高镜面反光，受光时触发物理 Bloom 闪烁）
-    baseCol = vec3(0.22, 0.34, 0.56);
-    rough = 0.16;
-    metal = 0.92;
-  } else if (vMatId < 3.5) {
-    // 3: 居住舱暖白观察窗（进入行星漆黑本影时清晰可见的微弱暖灯）
-    baseCol = vec3(0.82, 0.85, 0.90);
-    rough = 0.25;
-    metal = 0.20;
-    emissive = vec3(1.0, 0.78, 0.44) * (1.25 + 0.35 * (1.0 - sunVis));
-  } else if (vMatId < 4.5) {
-    // 4: 高增益定向通信天线（响应真实 AI 活跃与跨 AI 委派脉冲）
-    baseCol = vec3(0.74, 0.78, 0.84);
-    rough = 0.28;
-    metal = 0.65;
-    float beacon = 0.35 + 0.65 * (0.5 + 0.5 * sin(uTime * 5.2));
-    emissive = uStatusColor * (0.85 + uSignalPulse * 2.8) * beacon;
-  } else {
-    // 5: 热控散热翼（真实物理热力学逻辑：上下文 CTX 超过 70% 时暗红发光，>90% 炙橙预警！）
-    baseCol = vec3(0.84, 0.86, 0.90);
-    rough = 0.38;
-    metal = 0.35;
-    float heat = smoothstep(0.68, 0.98, uThermalLoad);
-    emissive = mix(vec3(0.85, 0.14, 0.04), vec3(1.0, 0.56, 0.14), heat) * heat * 2.4;
-  }
-
-  // 太阳硬直射光 + GGX 金属镜面反光
-  vec3 sunCol = vec3(1.0, 0.96, 0.90) * 2.35 * sunVis;
-  vec3 diff = baseCol * (1.0 - metal * 0.65) * NdotL * sunCol;
-  vec3 specTint = mix(vec3(0.08), vMatId > 1.5 && vMatId < 2.5 ? vec3(1.0, 0.84, 0.58) : baseCol, metal);
-  vec3 spec = specTint * ggxSpec(N, V, L, rough) * NdotL * sunCol * (vMatId > 1.5 && vMatId < 2.5 ? 2.4 : 0.85);
-
-  // 行星反照补光 + 极微弱宇宙背景环境光
-  vec3 env = baseCol * (uPlanetAtmo * bounce * 0.55 + vec3(0.008, 0.012, 0.020));
-
-  vec3 col = diff + spec + env + emissive;
-  fragColor = vec4(col, 1.0);
+vec3 macroPanel(vec2 p){
+ vec2 m=p*vec2(2.4,3.8);
+ float seam=max(line(m.x,.016),line(m.y,.018));
+ float id=hash(vec3(floor(m),7.1));
+ float stripe=step(.84,id)*line(m.y*2.,.09);
+ return vec3(seam,id,stripe);
+}
+vec4 panels(vec3 w){return panel(uvFor(0))*w.x+panel(uvFor(1))*w.y+panel(uvFor(2))*w.z;}
+vec3 macroPanels(vec3 w){return macroPanel(uvFor(0))*w.x+macroPanel(uvFor(1))*w.y+macroPanel(uvFor(2))*w.z;}
+float scratches(vec2 p){float t=p.x*207.+noise(vec3(p*13.,.6))*.8;float sparse=smoothstep(.72,.93,noise(vec3(floor(t),p.y*9.,5.)));return line(t,.022)*sparse;}
+float ggx(float nh,float a){float a2=a*a;float d=nh*nh*(a2-1.)+1.;return a2/max(.00001,3.14159*d*d);}
+float smith(float nv,float a){return 2.*nv/max(.0001,nv+sqrt(a*a+(1.-a*a)*nv*nv));}
+vec3 bumpNormal(vec3 N,float h){vec3 a=dFdx(vWorldPos),b=dFdy(vWorldPos),r1=cross(b,N),r2=cross(N,a);float det=dot(a,r1);if(abs(det)<1e-17)return N;float scale=(length(a)+length(b))/max(.000001,length(dFdx(vLocal))+length(dFdy(vLocal)));vec3 grad=(r1*dFdx(h)+r2*dFdy(h))/det;return normalize(N-grad*scale*.00125);}
+void main(){
+ vec3 N=normalize(vWorldNormal),V=normalize(uCamEye-vWorldPos),L=normalize(uSunDir);
+ vec3 w=pow(abs(normalize(vLocalNormal)),vec3(5.));w/=max(.001,w.x+w.y+w.z);
+ vec4 panelData=panels(w);float seam=panelData.x,lip=panelData.y,bolt=panelData.z,variation=panelData.w;
+ vec3 macData=macroPanels(w);float mSeam=macData.x,mId=macData.y,mStripe=macData.z;
+ float allSeam=max(seam,mSeam*1.15);
+ float macro=filtNoise(vLocal*11.),grain=filtNoise(vLocal*230.),fine=filtNoise(vLocal*670.);
+ float brushed=filtNoise(vLocal*vec3(420.,42.,420.));
+ float sc=scratches(uvFor(0))*w.x+scratches(uvFor(1))*w.y+scratches(uvFor(2))*w.z;
+ float worn=clamp(lip*(.42+.58*macro)+sc*.62+bolt*.68+mSeam*.35,0.,1.);
+ float sun=visibility(vWorldPos,L,uPlanetPos,uPlanetRadius)*visibility(vWorldPos,L,uPrimaryPos,uPrimaryRadius);
+ vec3 base=vec3(.55,.57,.59),F0=vec3(.045),emit=vec3(0.);float rough=.46,metal=0.,height=0.,ao=1.;
+ if(vMatId<.5){
+   // 多尺度装甲板（《无尽的拉格朗日》/ NASA 陶瓷白灰主甲 + 钛灰检修盖板 + 航空橙灰标识带 + 拉丝磨损边缘）
+   vec3 hullTone=mix(vec3(.36,.40,.43),vec3(.65,.67,.66),smoothstep(.12,.82,variation*.65+mId*.35));
+   hullTone=mix(hullTone,vec3(.24,.28,.33),step(.78,variation)*.42);
+   hullTone=mix(hullTone,vec3(.54,.33,.14),mStripe*.72);
+   float grime=smoothstep(.45,.84,macro)*(.34+allSeam*.52);
+   base=mix(hullTone*(.84+.20*grain+.08*brushed),vec3(.11,.13,.15),grime*.56);
+   base=mix(base,vec3(.50,.54,.57),worn*.72)*(1.-.54*allSeam);
+   rough=clamp(.46+.14*macro+.06*fine-.26*worn-.06*brushed,.15,.82);metal=.10+.68*worn;
+   height=-seam*.85-mSeam*1.15+lip*.42+bolt*.45+grain*.09+brushed*.05;ao=1.-.60*allSeam;
+ }else if(vMatId<1.5){
+   // 深钛合金结构桁架（定向拉丝金属光泽 + 铆接焊缝）
+   base=mix(vec3(.07,.088,.105),vec3(.29,.34,.39),macro*.7+brushed*.3)*(.80+.28*grain);
+   base=mix(base,vec3(.42,.46,.50),sc*.70+lip*.24);
+   rough=clamp(.30+.14*macro-.08*brushed,.14,.62);metal=.84;
+   height=grain*.10+brushed*.08-allSeam*.32+sc*.12;ao=1.-.28*allSeam;
+ }else if(vMatId<2.5){
+   // 光伏太阳翼（硅晶蓝紫薄膜干涉虹彩 + 金色汇流条 + 电池片微倒角）
+   vec2 q=vLocal.xz*vec2(54.,32.);float cell=max(line(q.x,.034),line(q.y,.043));float wire=line(vLocal.x*162.,.022);
+   float tone=hash(vec3(floor(q),1.));float graze=pow(1.-max(0.,dot(N,V)),2.4);
+   vec3 siBase=mix(vec3(.012,.032,.092),vec3(.035,.088,.165),graze)*(.68+.60*tone);
+   base=mix(siBase,vec3(.36,.28,.11),max(cell*.88,wire*.55));
+   F0=mix(vec3(.08,.14,.24),vec3(.24,.32,.44),graze);rough=.13+.11*macro;metal=.58;height=-cell*.22-wire*.06;
+ }else if(vMatId<3.5){
+   // 居住舱多楼层灯火舷窗（真实窗棂框架 + 不同舱室冷暖亮度分布 + 玻璃镜面反光）
+   vec2 wuv=(uvFor(0)*w.x+uvFor(1)*w.y+uvFor(2)*w.z)*vec2(38.,26.);
+   float mullion=max(line(wuv.x,.09),line(wuv.y,.12));
+   float roomH=hash(vec3(floor(wuv),2.3));
+   float litRoom=smoothstep(.26,.74,roomH);
+   vec3 roomCol=mix(vec3(.34,.22,.10),vec3(.44,.38,.28),hash(vec3(floor(wuv),9.1)));
+   base=vec3(.012,.020,.032);rough=.09;metal=.15;height=-mullion*.28;
+   emit=roomCol*(1.-mullion)*(.22+.95*litRoom)*(.55+.45*(1.-sun));
+ }else if(vMatId<4.5){
+   base=vec3(.18,.23,.24);metal=.48;emit=uStatusColor*(.10+uSignalPulse*1.45)*(.36+.64*pow(.5+.5*sin(uTime*4.),4.));
+ }else if(vMatId<5.5){
+   // 热控散热翼 + 边缘金色 Kapton MLI 多层隔热箔褶皱 + 真实热辐射预警
+   float rib=line(vLocal.y*98.,.13);float crinkle=filtNoise(vLocal*175.);
+   float foilBand=step(.82,fract(vLocal.x*3.5));
+   vec3 radCol=mix(vec3(.50,.54,.58)*(.86+.22*grain)*(1.-.48*rib),vec3(.62,.44,.14)*(.75+.45*crinkle),foilBand);
+   base=radCol;rough=mix(.44,.22,foilBand);metal=mix(.36,.88,foilBand);
+   height=mix(-rib*.85,crinkle*.35,foilBand);ao=1.-.36*rib*(1.-foilBand);
+   float heat=smoothstep(.68,.98,uThermalLoad);
+   emit=mix(vec3(.42,.09,.02),vec3(1.1,.42,.08),heat)*heat*(1.-foilBand)*.55;
+ }else if(vMatId<6.5){
+   // 工业制造/船坞重装甲（黑黄斜纹警戒涂装带 + 油污缝隙 AO + 剥漆亮钢边缘）
+   vec2 huv=uvFor(0)*w.x+uvFor(1)*w.y+uvFor(2)*w.z;
+   float chev=step(.5,fract((huv.x+huv.y)*18.));
+   float trimMask=mStripe;
+   vec3 indCol=mix(vec3(.22,.095,.028),vec3(.42,.24,.09),macro)*(1.-.50*allSeam);
+   indCol=mix(indCol,mix(vec3(.05,.05,.06),vec3(.58,.44,.08),chev),trimMask*.78);
+   base=mix(indCol,vec3(.46,.50,.54),worn*.76);
+   rough=.44+.14*grain-.20*worn;metal=.32+.58*worn;height=-allSeam*.8+bolt*.35+sc*.08;ao=1.-.55*allSeam;
+ }else if(vMatId<7.5){base=vec3(.010,.015,.022)*(1.+.22*brushed);metal=.66;rough=.24;height=grain*.10+brushed*.06;}
+ else if(vMatId<8.5){base=vec3(.08,.28,.13)*(.65+.52*macro);rough=.72;emit=vec3(.018,.055,.022);height=grain*.18;}
+ else if(vMatId<9.5){
+   // 生态穹顶与观景玻璃（细窗格 + 柔和内部青白微光 + 高光反射）
+   vec2 guv=(uvFor(0)*w.x+uvFor(1)*w.y+uvFor(2)*w.z)*vec2(26.,18.);
+   float frame=max(line(guv.x,.06),line(guv.y,.08));
+   base=mix(vec3(.014,.052,.072),vec3(.12,.15,.18),frame);rough=mix(.08,.38,frame);metal=mix(.22,.65,frame);
+   height=frame*.22;emit=vec3(.028,.12,.145)*(1.-frame)*(.55+.45*(1.-sun))*(.65+.35*macro);
+ }else if(vMatId<10.5){base=vec3(.39,.19,.03);rough=.34;emit=vec3(1.25,.48,.05)*(.55+.45*(1.-sun));}
+ else if(vMatId<11.5){base=vec3(.06,.10,.14);rough=.20;emit=vec3(.14,.46,1.)*(.010+2.3*vMotion);}
+ else if(vMatId<12.5){base=mix(vec3(.035,.078,.125),vec3(.18,.27,.35),macro*.7+brushed*.3)*(1.-.48*allSeam);base=mix(base,vec3(.42,.48,.52),worn*.45);rough=.44-.14*worn;metal=.48+.30*worn;height=-allSeam*.50+bolt*.28;ao=1.-.38*allSeam;}
+ else{base=vec3(.39,.43,.46)*(.74+.26*grain);rough=.58;metal=.14;emit=vec3(.045,.050,.055);}
+ float localShadow=selfShadow(vWorldPos,N,L);
+ N=bumpNormal(N,height);vec3 H=normalize(V+L);float nl=max(0.,dot(N,L)),nv=max(.001,dot(N,V)),nh=max(0.,dot(N,H)),vh=max(0.,dot(V,H));
+ vec3 f0=mix(F0,base,metal),F=f0+(1.-f0)*pow(1.-vh,5.);float a=max(.035,rough*rough);
+ vec3 spec=ggx(nh,a)*smith(nl,a)*smith(nv,a)*F/max(.004,4.*nl*nv);vec3 diff=(1.-F)*(1.-metal)*base/3.14159;
+ vec3 toward=normalize(uPlanetPos-vWorldPos);float bounce=max(0.,dot(N,toward))*max(0.,dot(-toward,L))*pow(clamp(uPlanetRadius/max(.001,length(uPlanetPos-vWorldPos)),0.,1.),2.);
+ vec3 skyReflect=vec3(.024,.034,.050)*(.35+.65*pow(max(0.,dot(reflect(-V,N),-toward)),2.));
+ float rimLight=pow(1.-nv,3.8)*max(.15,dot(-toward,L))*.06;
+ vec3 indirect=(base*(vec3(.006,.009,.014)+uPlanetAtmo*(bounce*.28+rimLight))+F*skyReflect*(1.-rough*.72))*ao;
+ fragColor=vec4((diff*ao+spec)*nl*sun*localShadow*vec3(3.8,3.61,3.34)+indirect+emit,1.);
 }
 `;
 
@@ -1697,9 +1399,16 @@ export class CosmicRenderer {
       pixel: gl.getUniformLocation(this.planetProg, "uPixel"),
       auroraPower: gl.getUniformLocation(this.planetProg, "uAuroraPower"),
       terrain: gl.getUniformLocation(this.planetProg, "uTerrain"),
+      moonKind: gl.getUniformLocation(this.planetProg, "uMoonKind"),
       eclipsePos: gl.getUniformLocation(this.planetProg, "uEclipsePos"),
       eclipseRadius: gl.getUniformLocation(this.planetProg, "uEclipseRadius"),
       seed: gl.getUniformLocation(this.planetProg, "uSeed"),
+      surfaceMap: gl.getUniformLocation(this.planetProg, "uSurfaceMap"),
+      cloudMap: gl.getUniformLocation(this.planetProg, "uCloudMap"),
+      nightMap: gl.getUniformLocation(this.planetProg, "uNightMap"),
+      surfaceReady: gl.getUniformLocation(this.planetProg, "uSurfaceReady"),
+      cloudReady: gl.getUniformLocation(this.planetProg, "uCloudReady"),
+      nightReady: gl.getUniformLocation(this.planetProg, "uNightReady"),
     };
 
     this.stU = {
@@ -1710,6 +1419,12 @@ export class CosmicRenderer {
       sunDir: gl.getUniformLocation(this.stationProg, "uSunDir"),
       planetPos: gl.getUniformLocation(this.stationProg, "uPlanetPos"),
       planetRadius: gl.getUniformLocation(this.stationProg, "uPlanetRadius"),
+      shadowTex: gl.getUniformLocation(this.stationProg, "uStationShadow"),
+      shadowVP: gl.getUniformLocation(this.stationProg, "uStationLightVP"),
+      shadowReady: gl.getUniformLocation(this.stationProg, "uStationShadowReady"),
+      shadowPixel: gl.getUniformLocation(this.stationProg, "uStationShadowPixel"),
+      primaryPos: gl.getUniformLocation(this.stationProg, "uPrimaryPos"),
+      primaryRadius: gl.getUniformLocation(this.stationProg, "uPrimaryRadius"),
       planetAtmo: gl.getUniformLocation(this.stationProg, "uPlanetAtmo"),
       statusColor: gl.getUniformLocation(this.stationProg, "uStatusColor"),
       signalPulse: gl.getUniformLocation(this.stationProg, "uSignalPulse"),
@@ -1765,22 +1480,8 @@ export class CosmicRenderer {
     gl.vertexAttribPointer(2, 3, gl.FLOAT, false, stride, 24);
     gl.bindVertexArray(null);
 
-    // 真 3D 程序化金属空间站 VAO
-    const stData = buildStationMesh();
-    this.stationVertCount = stData.length / 8;
-    this.stationVao = gl.createVertexArray();
-    this.stationBuf = gl.createBuffer();
-    gl.bindVertexArray(this.stationVao);
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.stationBuf);
-    gl.bufferData(gl.ARRAY_BUFFER, stData, gl.STATIC_DRAW);
-    const stStride = 8 * 4;
-    gl.enableVertexAttribArray(0);
-    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, stStride, 0);
-    gl.enableVertexAttribArray(1);
-    gl.vertexAttribPointer(1, 3, gl.FLOAT, false, stStride, 12);
-    gl.enableVertexAttribArray(2);
-    gl.vertexAttribPointer(2, 2, gl.FLOAT, false, stStride, 24);
-    gl.bindVertexArray(null);
+    // V5: lazily allocate one mesh per station class.
+    this.stationMeshes = new Map();
 
     // HDR 离屏帧缓冲与四通道物理 Bloom 缓冲
     this.hdrReady = false;
@@ -2048,6 +1749,7 @@ export class CosmicRenderer {
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     gl.useProgram(this.planetProg);
+    if (opts.realismTextures) opts.realismTextures.planet(this.plU, opts.terrain ?? 0, opts.moonKind ?? 0);
     gl.uniform3fv(this.plU.camEye, cam.eye);
     gl.uniform3fv(this.plU.camRight, cam.camRight);
     gl.uniform3fv(this.plU.camUp, cam.camUp);
@@ -2068,12 +1770,60 @@ export class CosmicRenderer {
     gl.uniform1f(this.plU.pixel, 2*cam.tanHalfFov/gl.drawingBufferHeight);
     gl.uniform1f(this.plU.auroraPower, opts.auroraPower ?? 0.0);
     gl.uniform1f(this.plU.terrain, opts.terrain ?? 0);
+    gl.uniform1f(this.plU.moonKind, opts.moonKind ?? 0);
     gl.uniform3fv(this.plU.eclipsePos, opts.eclipsePos || [0, 0, 0]);
     gl.uniform1f(this.plU.eclipseRadius, opts.eclipseRadius || 0.0);
     gl.uniform1f(this.plU.seed, opts.seed || 1.0);
     gl.bindVertexArray(this.emptyVao);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.bindVertexArray(null);
+  }
+
+  _stationMesh(kind) {
+    kind = Number.isInteger(kind) && kind >= 0 && kind < 4 ? kind : 0;
+    if (this.stationMeshes.has(kind)) return this.stationMeshes.get(kind);
+    const gl=this.gl, data=buildStationMesh(kind), vao=gl.createVertexArray(), buffer=gl.createBuffer();
+    gl.bindVertexArray(vao);gl.bindBuffer(gl.ARRAY_BUFFER,buffer);gl.bufferData(gl.ARRAY_BUFFER,data,gl.STATIC_DRAW);
+    for(const [i,size,offset] of [[0,3,0],[1,3,12],[2,2,24]]){gl.enableVertexAttribArray(i);gl.vertexAttribPointer(i,size,gl.FLOAT,false,32,offset);}
+    gl.bindVertexArray(null);const result={vao,buffer,count:data.length/8};this.stationMeshes.set(kind,result);return result;
+  }
+
+  // V7: local station shadow map. Same animated vertices as the visible mesh.
+  _stationShadowPass(opts, station, time) {
+    const gl=this.gl;
+    const cx=opts.model[12],cy=opts.model[13],cz=opts.model[14];
+    const scale=Math.hypot(opts.model[0],opts.model[1],opts.model[2]);
+    if (!(scale>0)||this._stationShadowFailed) return null;
+    const sun=opts.sunDir||[-.68,.34,.65], n=Math.hypot(...sun)||1;
+    const l=sun.map(x=>x/n), a=Math.abs(l[1])>.9?[1,0,0]:[0,1,0];
+    const cross=(x,y)=>[x[1]*y[2]-x[2]*y[1],x[2]*y[0]-x[0]*y[2],x[0]*y[1]-x[1]*y[0]];
+    let r=cross(l,a);const rr=Math.hypot(...r)||1;r=r.map(x=>x/rr);const u=cross(r,l);
+    const e=7.2*scale, z=l.map(x=>-x), dot=(x,y)=>x[0]*y[0]+x[1]*y[1]+x[2]*y[2], c=[cx,cy,cz];
+    const vp=new Float32Array([r[0]/e,u[0]/e,z[0]/e,0,r[1]/e,u[1]/e,z[1]/e,0,r[2]/e,u[2]/e,z[2]/e,0,-dot(r,c)/e,-dot(u,c)/e,-dot(z,c)/e,1]);
+    // Only high-detail near stations need a separate shadow pass; avoid extra GPU work in L3 overview.
+    if (!this._stationShadow) {
+      const saved=gl.getParameter(gl.FRAMEBUFFER_BINDING), tex=gl.createTexture(), fb=gl.createFramebuffer();
+      const oldUnit=gl.getParameter(gl.ACTIVE_TEXTURE);gl.activeTexture(gl.TEXTURE7);const oldTex=gl.getParameter(gl.TEXTURE_BINDING_2D);
+      gl.bindTexture(gl.TEXTURE_2D,tex);const size=Math.min(2048,gl.getParameter(gl.MAX_TEXTURE_SIZE));
+      gl.texImage2D(gl.TEXTURE_2D,0,gl.DEPTH_COMPONENT24,size,size,0,gl.DEPTH_COMPONENT,gl.UNSIGNED_INT,null);
+      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+      gl.bindFramebuffer(gl.FRAMEBUFFER,fb);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.DEPTH_ATTACHMENT,gl.TEXTURE_2D,tex,0);gl.drawBuffers([gl.NONE]);gl.readBuffer(gl.NONE);
+      const ok=gl.checkFramebufferStatus(gl.FRAMEBUFFER)===gl.FRAMEBUFFER_COMPLETE;
+      gl.bindFramebuffer(gl.FRAMEBUFFER,saved);gl.bindTexture(gl.TEXTURE_2D,oldTex);gl.activeTexture(oldUnit);
+      if(!ok){gl.deleteFramebuffer(fb);gl.deleteTexture(tex);this._stationShadowFailed=true;return null;}
+      const program=linkProgram(gl,STATION_VERT,`#version 300 es\nprecision highp float;\nvoid main(){}`);
+      this._stationShadow={tex,fb,size,program,vp:gl.getUniformLocation(program,'uViewProj'),model:gl.getUniformLocation(program,'uModel'),time:gl.getUniformLocation(program,'uTime')};
+    }
+    const s=this._stationShadow, oldFb=gl.getParameter(gl.FRAMEBUFFER_BINDING), oldVp=gl.getParameter(gl.VIEWPORT);
+    const scissor=gl.isEnabled(gl.SCISSOR_TEST);gl.disable(gl.SCISSOR_TEST);
+    gl.bindFramebuffer(gl.FRAMEBUFFER,s.fb);gl.viewport(0,0,s.size,s.size);gl.depthMask(true);gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LESS);gl.disable(gl.BLEND);
+    const poly=gl.isEnabled(gl.POLYGON_OFFSET_FILL), oldFactor=gl.getParameter(gl.POLYGON_OFFSET_FACTOR), oldUnits=gl.getParameter(gl.POLYGON_OFFSET_UNITS);gl.enable(gl.POLYGON_OFFSET_FILL);gl.polygonOffset(2,4);
+    gl.clear(gl.DEPTH_BUFFER_BIT);gl.useProgram(s.program);gl.uniformMatrix4fv(s.vp,false,vp);gl.uniformMatrix4fv(s.model,false,opts.model);gl.uniform1f(s.time,time);
+    gl.bindVertexArray(station.vao);gl.drawArrays(gl.TRIANGLES,0,station.count);gl.bindVertexArray(null);
+    gl.polygonOffset(oldFactor,oldUnits);if(!poly)gl.disable(gl.POLYGON_OFFSET_FILL);
+    gl.bindFramebuffer(gl.FRAMEBUFFER,oldFb);gl.viewport(...oldVp);if(scissor)gl.enable(gl.SCISSOR_TEST);
+    return {vp,tex:s.tex,pixel:1/s.size};
   }
 
   /** 绘制真 3D 程序化金属空间站（与 GPU 行星共享硬件深度缓冲 + 行星本影遮阳 + GGX 太阳翼反光） */
@@ -2083,8 +1833,18 @@ export class CosmicRenderer {
     gl.depthFunc(gl.LESS);
     gl.depthMask(true);
     gl.disable(gl.BLEND);
+    const station = this._stationMesh(opts.stationClass);
+    const stationScale=Math.hypot(opts.model[0],opts.model[1],opts.model[2]);
+    const distance=Math.hypot(cam.eye[0]-opts.model[12],cam.eye[1]-opts.model[13],cam.eye[2]-opts.model[14]);
+    const shadow=distance<40*stationScale ? this._stationShadowPass(opts,station,time) : null;
     gl.useProgram(this.stationProg);
-    gl.bindVertexArray(this.stationVao);
+    gl.activeTexture(gl.TEXTURE7);
+    gl.bindTexture(gl.TEXTURE_2D,shadow?.tex || this._stationShadow?.tex || this.skyDeepTex);
+    gl.uniform1i(this.stU.shadowTex,7);
+    gl.uniform1f(this.stU.shadowReady,shadow?1:0);
+    if(shadow){gl.uniformMatrix4fv(this.stU.shadowVP,false,shadow.vp);gl.uniform1f(this.stU.shadowPixel,shadow.pixel);}
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindVertexArray(station.vao);
     gl.uniformMatrix4fv(this.stU.vp, false, cam.vp);
     gl.uniformMatrix4fv(this.stU.model, false, opts.model);
     gl.uniform1f(this.stU.time, time);
@@ -2092,11 +1852,13 @@ export class CosmicRenderer {
     gl.uniform3fv(this.stU.sunDir, opts.sunDir || [-0.68, 0.34, 0.65]);
     gl.uniform3fv(this.stU.planetPos, opts.planetPos || [0, 0, 0]);
     gl.uniform1f(this.stU.planetRadius, opts.planetRadius || 0.0);
+    gl.uniform3fv(this.stU.primaryPos, opts.primaryPos || [0,0,0]);
+    gl.uniform1f(this.stU.primaryRadius, opts.primaryRadius || 0);
     gl.uniform3fv(this.stU.planetAtmo, opts.planetAtmo || [0.28, 0.64, 1.0]);
     gl.uniform3fv(this.stU.statusColor, opts.statusColor || [0.48, 0.92, 0.86]);
     gl.uniform1f(this.stU.signalPulse, opts.signalPulse || 0.0);
     gl.uniform1f(this.stU.thermalLoad, opts.thermalLoad || 0.0);
-    gl.drawArrays(gl.TRIANGLES, 0, this.stationVertCount);
+    gl.drawArrays(gl.TRIANGLES, 0, station.count);
     gl.bindVertexArray(null);
     gl.enable(gl.BLEND);
   }

@@ -13,3 +13,4 @@ __pycache__/
 *.sqlite3-wal
 *.sqlite3-shm
 preview/
+.nexus-*-backup/

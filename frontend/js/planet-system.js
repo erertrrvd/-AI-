@@ -62,17 +62,20 @@ function newBody(node, slot, used) {
   // 相邻会话优先分配不同地貌，已有卫星在数据刷新时保持材质和轨道。
   let terrain = (hashStr(node.id) >>> 28)%TYPES.length;
   for (let n = 0; n < TYPES.length && used.has(terrain); n++) terrain = (terrain+1)%TYPES.length;
+  const moonKind = child ? 1 + ((slot-1)%4) : 0;
+  if (child) terrain = [2,3,5,6][moonKind-1];
   const mat = surface(node.id,terrain);
+  if (moonKind===3) Object.assign(mat,{name:"泰坦式卫星",atmoCol:[.92,.54,.20]});
   const radius = child ? .155+rand()*.096 : 1;
   const band = Math.floor((slot-1)/6);
   const orbit = child ? 3.55 + band*1.94 + ((slot-1)%3)*.41 : 0;
   const phase = [0, Math.PI, 1.92, 4.47, 2.92, 5.34][(slot-1)%6] || 0;
   return {
-    ...mat, node, slot, radius, orbit,
+    ...mat, node, slot, radius, orbit, moonKind,
     phase: phase+band*.39+rand()*.11-.055,
     incline: (slot%2 ? 1 : -1)*(.14+rand()*.22),
     speed: child ? .084/Math.pow(orbit,1.5) : 0,
-    ringDensity: child ? [.023,.65,.012,.047,.019,.026,.014,.19][terrain] : .76+rand()*.24,
+    ringDensity: child ? 0 : .76+rand()*.24,
     pos: [0,0,0], station: [0,0,0],
   };
 }
@@ -85,28 +88,31 @@ function locate(body, time) {
   // 空间站位于内环以内，轨道倾角独立于环面。
   const theta = body.seed + time*(body.slot ? .106 : .066);
   body.stationAngle = theta;
-  body.station = offset(body.pos, [cos(theta), .39*sin(theta), .921*sin(theta)], body.radius*1.245);
+  const inclination = body.slot ? .52 : .37;
+  const radial = [cos(theta),sin(inclination)*sin(theta),cos(inclination)*sin(theta)];
+  const tangent = [-sin(theta),sin(inclination)*cos(theta),cos(inclination)*cos(theta)];
+  body.station = offset(body.pos, radial, body.radius*(body.slot ? 1.34 : 1.19));
+  body.stationRadial = radial;
+  body.stationTangent = tangent;
 }
 
 // 轨道镜头的 yaw/pitch 指机位，pan/rise 只改变视轴。掠过碎石时，镜头保持朝向远方恒星。
 function sweep(t, body, finish) {
-  const lift = ease(14.45,21.8,t);
-  const pan = .348 - .026*ease(0,15,t) - .322*ease(18.3,25.5,t);
-  const yaw = pan + .112*ease(18,24.5,t) + .084*ease(25,30,t);
-  const pitch = -Math.atan(sin(yaw)*Math.tan(body.tilt)) + .002 + .205*lift;
-  const startAngle = -Math.atan(sin(.348)*Math.tan(body.tilt));
-  const lookPitch = mix(startAngle, .038, ease(18.5,24.6,t)) + .036*ease(25,30,t);
-  const travel = max(0,t-16.45);
-  const retreat = 2.425+.011*t+.027*travel*travel*exp(.192*travel);
-  const settle = ease(30.5,39,t);
-  const distance = mix(Math.log(min(retreat,160)),Math.log(finish),settle);
-  return {
-    d: exp(distance),
-    yaw: mix(yaw,1.05,settle),
-    pitch: mix(pitch,.55,settle),
-    pan,
-    rise: (lookPitch-pitch)*(1-settle),
-  };
+  t=limit(t,0,33);
+  if(body.slot){
+    const travel=ease(0,16,t), retreat=ease(18,33,t);
+    const yaw=body.phase+.7+1.18*travel;
+    const pitch=mix(.14,.42,travel);
+    const d=exp(mix(Math.log(mix(2.85,1.68,travel)),Math.log(7.8),retreat));
+    return {d,yaw,pitch,pan:.15*(1-retreat),rise:-.06*(1-retreat)};
+  }
+  const lift=ease(14.8,21.0,t), pull=ease(20.2,30.5,t);
+  const yaw=.348-.018*ease(0,14.8,t)-.105*ease(20,30,t);
+  const pan=.348-.022*ease(0,14.8,t)-.326*ease(17.5,27.5,t);
+  const pitch=-Math.atan(sin(yaw)*Math.tan(body.tilt))+.006+.32*lift;
+  const lookPitch=mix(-Math.atan(sin(.348)*Math.tan(body.tilt)),.045,ease(18,27,t));
+  const d=exp(mix(Math.log(2.43+.012*min(t,14.8)+.38*lift),Math.log(max(175,finish)),pull));
+  return {d,yaw,pitch,pan,rise:lookPitch-pitch};
 }
 
 function poseFor(body, pose, pan) {
@@ -115,11 +121,17 @@ function poseFor(body, pose, pan) {
   return {eye, yaw:pose.yaw-pose.pan, pitch:pose.pitch+pose.rise, distance:pose.d*body.radius};
 }
 
+// LVLH-like attitude: station X along velocity, Y toward local zenith.
+export function stationModel(body, scale) {
+  const x = body.stationTangent, y = body.stationRadial;
+  const z = [x[1]*y[2]-x[2]*y[1],x[2]*y[0]-x[0]*y[2],x[0]*y[1]-x[1]*y[0]];
+  return new Float32Array([...x.map(v=>v*scale),0,...y.map(v=>v*scale),0,...z.map(v=>v*scale),0,...body.station,1]);
+}
 function stationShot(body) {
   const radial = unit(delta(body.station, body.pos));
-  const side = unit([radial[2],0,-radial[0]]);
-  const eye = offset(offset(body.station,radial,.34*body.radius),side,.35*body.radius);
-  const aim = blend(body.station,body.pos,.22);
+  const side = body.stationTangent || unit([radial[2],0,-radial[0]]);
+  const eye = offset(offset(body.station,radial,.17*body.radius),side,.13*body.radius);
+  const aim = blend(body.station,body.pos,.045);
   const back = delta(eye,aim);
   return {eye, yaw:bearing(back), pitch:latitude(back), distance:hypot(...back)};
 }
@@ -261,13 +273,8 @@ export class PlanetSystem {
       if (this.transition.t >= this.transition.duration) this.transition = null;
     }
     if (this.mode === "director") {
-      if (spin && !dragging && !this.transition) this.elapsed += dt;
+      if (spin && !dragging && !this.transition) this.elapsed = min(33,this.elapsed+dt);
       this.pose = sweep(this.elapsed,this.target,this.fit());
-      if (this.elapsed >= 39) {
-        this.mode = "overview";
-        this.pose = sweep(39,this.target,this.fit());
-        this.goal = {...this.pose};
-      }
     } else {
       if (spin && !dragging && this.mode !== "station") this.goal.yaw += sim*.035;
       if (this.mode === "overview") this.goal.d = this.fit();
@@ -281,13 +288,6 @@ export class PlanetSystem {
   camera(aspect) {
     const center = this.mode === "orbit" && this.orbitCenter ? this.orbitCenter : this.anchor;
     let shot = this.mode === "station" ? stationShot(this.target) : poseFor(center,this.pose,this.pan);
-    if (this.mode === "director" && this.elapsed>30.5 && this.target !== this.main) {
-      // 子星远景回到整个主子系统，保留当前会话选择。
-      const f = ease(30.5,39,this.elapsed);
-      const end = poseFor(this.main,{...this.pose,d:this.fit()},this.pan);
-      shot.eye = blend(shot.eye,end.eye,f);
-      shot.distance = mix(shot.distance,end.distance,f);
-    }
     if (this.transition) {
       const {from,t,duration} = this.transition;
       shot = bridge(from,shot,t/duration);

@@ -1,3 +1,4 @@
+import { StationInspector } from "./station-inspector.js";
 import { OrbitRenderer } from "./ring-flight.js";
 import { PlanetSystem, surface, bounds, pickBody, visiblePoint } from "./planet-system.js";
 /**
@@ -724,6 +725,7 @@ export class Galaxy {
 
     this._initWebGL();
     this._bindControls();
+    this.stationInspector = new StationInspector(this);
 
   }
 
@@ -760,6 +762,7 @@ export class Galaxy {
   }
 
   _notifyLayer() {
+    this.stationInspector?.sync();
     const planet = this.level === "planet";
     document.body.classList.toggle("planet-view", planet);
     byId("orbit-hud").hidden = !planet;
@@ -787,6 +790,7 @@ export class Galaxy {
 
   /** 返回第 1 层：宇宙总览 */
   enterUniverse() {
+    this.stationInspector?.close();
     this.system = null;
     this.level = "universe";
     this.activeProjectKey = null;
@@ -805,6 +809,7 @@ export class Galaxy {
 
   /** 进入第 2 层：浩瀚项目星系内部（100+ 对话星球总览） */
   enterGalaxy(projectKey) {
+    this.stationInspector?.close();
     const proj = this.groups.find((g) => g.key === projectKey);
     if (!proj) return;
     this.system = null;
@@ -823,6 +828,7 @@ export class Galaxy {
 
   /** 进入第 3 层：主对话星球行星系生态（主星球 + 近轨空间站 + 所有子对话卫星及各自空间站） */
   enterPlanet(nodeId) {
+    this.stationInspector?.close();
     const node = this.nodes.find((n) => n.id === nodeId);
     if (!node) return;
     const projKey = node.project_key || node.project_id || node.project_name || "unknown";
@@ -883,6 +889,7 @@ export class Galaxy {
     info.dataset.state = n.live_state || "";
     info.title = info.textContent;
     this._syncOrbitMode();
+    this.stationInspector?.sync();
   }
 
   _syncOrbitMode() {
@@ -903,6 +910,7 @@ export class Galaxy {
 
   /** 逐层返回上一级 */
   goBackLayer() {
+    if (this.stationInspector?.active) {this.stationInspector.close();return;}
     if (this.level === "planet" && this.activeProjectKey) {
       this.enterGalaxy(this.activeProjectKey);
     } else {
@@ -1063,6 +1071,10 @@ export class Galaxy {
     };
 
     window.addEventListener("keydown", (e) => {
+      if (this.stationInspector?.active && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (e.key === "Backspace" || e.key === "Escape") {e.preventDefault();this.stationInspector.close();return;}
+        if (e.key.toLowerCase() !== "h") return;
+      }
       if (e.ctrlKey || e.metaKey || e.altKey || e.target.matches("input,textarea,select")) {
         return;
       }
@@ -1119,6 +1131,7 @@ export class Galaxy {
     this.isDragging = () => Boolean(drag);
 
     overlay.onpointerdown = (e) => {
+      if (this.stationInspector?.active) {this.stationInspector.pointerDown(e);return;}
       if (e.button !== 0 && e.button !== 2) return;
       this.touring = false;
       if (!this.system && CAM_MODES[this.camModeIdx].id === "director") this.setCamMode("orbit");
@@ -1138,6 +1151,7 @@ export class Galaxy {
     };
 
     overlay.onpointermove = (e) => {
+      if (this.stationInspector?.active) {this.stationInspector.pointerMove(e);return;}
       if (!drag) {
         const h = pick(e);
         this.hover = h?.n?.id || h?.p?.key || null;
@@ -1181,10 +1195,12 @@ export class Galaxy {
       this.hover = null;
     };
     overlay.onpointercancel = () => {
+      if(this.stationInspector?.active)this.stationInspector.drag=null;
       drag = null;
     };
 
     overlay.onpointerup = (e) => {
+      if (this.stationInspector?.active) {this.stationInspector.pointerUp(e);return;}
       const h = drag?.hit;
       if (drag && !drag.moved && drag.btn === 0 && !document.body.classList.contains("clean")) {
         if (this.level === "universe") {
@@ -1202,6 +1218,7 @@ export class Galaxy {
             this.enterPlanet(h.n.id);
           }
         } else if (this.level === "planet" && h?.n) {
+          if(h.station && this.gl && !this.orbitUnavailable){this.stationInspector.open(h.n.id);drag=null;return;}
           const same = this.focus === h.n.id;
           const centeredOnMain = this.system.orbitCenter === this.system.main && this.focus !== this.activePlanetRootId;
           if (!same || this.system.mode === "overview" || centeredOnMain) this.enterPlanet(h.n.id);
@@ -1213,6 +1230,7 @@ export class Galaxy {
     };
 
     overlay.onwheel = (e) => {
+      if (this.stationInspector?.active) {e.preventDefault();this.stationInspector.zoom(e.deltaY);return;}
       e.preventDefault();
       this.touring = false;
       if (this.system) {
@@ -1315,9 +1333,14 @@ export class Galaxy {
       const camParam = params.get("cam");
       if (viewMode === "galaxy") {
         this.enterGalaxy(this.groups[0].key);
-      } else if (viewMode === "planet" && this.nodes.length > 0) {
+      } else if ((viewMode === "planet" || viewMode === "station") && this.nodes.length > 0) {
         const best = this.nodes.find((n) => n.tokens?.total > 0) || this.nodes[0];
         this.enterPlanet(best.id);
+        if (viewMode === "station" && this.stationInspector) {
+          this.stationInspector.open(best.id);
+          const modParam = params.get("mod");
+          if (modParam) this.stationInspector.select(modParam);
+        }
       }
       if (camParam && this.setCamMode) {
         this.setCamMode(camParam);
@@ -1357,7 +1380,8 @@ export class Galaxy {
 
     if (this.system) {
       const prev = this.system.mode;
-      this.system.step(dt,this.spin ? simDt : 0,this.spin,this.isDragging(),this.keysDown);
+      this.system.step(dt,this.spin ? simDt : 0,this.spin,this.isDragging(),this.stationInspector?.active ? new Set() : this.keysDown);
+      this.stationInspector?.step(dt);
       if (prev !== this.system.mode) this._syncOrbitMode();
       return;
     }
@@ -1413,6 +1437,7 @@ export class Galaxy {
 
   _buildCamera(width, height) {
     const aspect = width / max(1, height);
+    if (this.stationInspector?.active && this.stationInspector.body) return this.stationInspector.camera(aspect);
     if (this.system) return this.system.camera(aspect);
 
     const shakeAmp = this.warp * 0.009;
@@ -1497,7 +1522,7 @@ export class Galaxy {
     if (this.system && this.gl && this.orbitRenderer) {
       this.renderer.beginFrame(pw,ph);
       this.orbitRenderer.draw(this.renderer,this.system,this.quality,(this.kpIndex-1)/8);
-      this.renderer.endFrameAndComposite(pw,ph,.87,.36,this.system.time);
+      this.renderer.endFrameAndComposite(pw,ph,1.05,.40,this.system.time);
     } else if (!this.system && this.gl && this.renderer) {
       this.renderer.beginFrame(pw, ph);
 
@@ -1605,7 +1630,8 @@ export class Galaxy {
     } else if (this.level === "galaxy") {
       this._renderGalaxyOverlay(c, cam, W, H, clean);
     } else {
-      this._renderPlanetOverlay(c, cam, W, H, clean);
+      if(this.stationInspector?.active){this.hits=[];this.stationInspector.overlay(c,cam,W,H,clean);}
+      else this._renderPlanetOverlay(c, cam, W, H, clean);
     }
   }
 
@@ -1822,11 +1848,12 @@ export class Galaxy {
       if (station && station.z<=1 && station.x>0 && station.x<W && station.y>0 && station.y<H &&
           station.scale*b.radius>.9 && visiblePoint(sys,b.station)) {
         if (!useGPU) drawStation3D(c,cam,b.station,b.radius*.036,n.context,sys.time,W,H);
-        if (!clean && (station.scale*b.radius>65 || sys.mode==="station")) {
+        if (!clean && (station.scale*b.radius>12 || sys.mode==="station")) {
           const r = clamp(station.scale*b.radius*.067,10,50);
           hits.unshift({x:station.x,y:station.y,r,n,station:true});
-          if (hover || sys.mode==="station") {
+          if (hover || sys.mode==="station" || station.scale*b.radius>32) {
             drawViewfinderReticle(c,station.x,station.y,r,"rgba(161,223,231,.72)",.85);
+            c.save();c.fillStyle="#a6d8e1";c.font="10px Segoe UI, Microsoft YaHei";c.fillText("L4 空间站",station.x+r+4,station.y-5);c.restore();
           }
         }
       }
@@ -1898,7 +1925,7 @@ export class Galaxy {
     } else if (this.level === "planet" && planetEntry) {
       const sys = this.system;
       const time = sys.elapsed;
-      const phase = time<14.5 ? "穿越碎石带" : time<19 ? "升离环面" : time<25 ? "回望星环" : time<31 ? "退入星海" : "返回主子全景";
+      const phase = sys.target?.slot ? (time<16 ? "卫星近距离飞掠" : time<18 ? "卫星伴飞" : "卫星轨道远景") : time<14.5 ? "穿越碎石带" : time<19 ? "升离环面" : time<25 ? "回望星环" : time<31 ? "退入星海" : "深空远景";
       const status = sys.mode === "director" ? phase : sys.mode === "overview" ? "主子全景" : CAM_MODES[this.camModeIdx].label;
       line = (this.gl && !this.orbitUnavailable ? status : "WebGL 不可用，显示简化视图") + "  ·  " + countHint + " 个子对话  ·  点击切换天体  ·  拖动转向  ·  滚轮缩放  ·  H 隐藏界面";
     } else if (this.level === "galaxy" && proj) {

@@ -1,0 +1,13 @@
+DIMO NEXUS V2 — optional local textures and visual references
+Solar System Scope / INOVE: https://play.solarsystemscope.com/textures/
+Planet and Earth-layer maps CC BY 4.0 https://creativecommons.org/licenses/by/4.0/
+Maps are photo/elevation-data-derived artistic products, not raw science data; unmapped regions may be reconstructed. No changes to downloaded files; displayed with additional procedural shading.
+Milky Way: ESO/S. Brunier, eso0932a, https://www.eso.org/public/images/eso0932a/
+Usage: https://www.eso.org/public/outreach/copyright/ (credit must accompany use).
+Existing project Hubble galaxy images: NASA, ESA & Hubble Heritage Team (see original README).
+Visual references (not embedded videos): NASA/JPL-Caltech/SwRI/MSSS and ESA/Hubble
+https://science.nasa.gov/photojournal/a-flight-over-jupiter/
+https://science.nasa.gov/resource/cassinis-inside-out-rings-movie/
+https://esahubble.org/videos/astro_aa/
+https://science.nasa.gov/asset/hubble/flight-through-the-hubble-extreme-deep-field-2d-zoom-and-3d-fly-through-sequence/
+Fictional planet sizes, orbital distances, apparent galaxy sizes and exposure are intentionally stylized for AI observability; not a scientific simulation.
